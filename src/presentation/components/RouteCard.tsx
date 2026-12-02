@@ -7,6 +7,7 @@ import {
   formatearKm,
   formatearMinutos,
 } from '../../shared/utils/formatters';
+import { obtenerMensajeErrorAmigable } from '../../shared/utils/error-helper';
 
 interface Props {
   route: RouteModel;
@@ -34,16 +35,14 @@ export const RouteCard: React.FC<Props> = ({
   tieneViajeActivo,
 }) => {
   const [actualizando, setActualizando] = React.useState(false);
-  const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
 
   const handleStatusChange = async (nuevoEstado: string) => {
     if (!onUpdateStatus) return;
-    setErrorMsg(null);
     setActualizando(true);
     try {
       await onUpdateStatus(route.id, nuevoEstado);
-    } catch (err: any) {
-      setErrorMsg(err?.message || 'Error al actualizar estado');
+    } catch (err) {
+      obtenerMensajeErrorAmigable(err);
     } finally {
       setActualizando(false);
     }
@@ -197,14 +196,6 @@ export const RouteCard: React.FC<Props> = ({
           </Text>
         </View>
       </View>
-
-      {/* Mensaje de error si falla la acción */}
-      {errorMsg ? (
-        <View style={styles.errorBanner}>
-          <Ionicons name="alert-circle" size={14} color="#dc2626" style={{ marginRight: 4 }} />
-          <Text style={styles.errorText}>{errorMsg}</Text>
-        </View>
-      ) : null}
 
       {/* Botones de Acción para el Conductor u Operador */}
       {canManageStatus && (

@@ -16,10 +16,17 @@ import {
   stopBackgroundTelemetry,
 } from '../../data/services/telemetry-sync.service';
 import { offlineSyncManager } from '../../data/services/offline-sync.manager';
+import { obtenerMensajeErrorAmigable } from '../../shared/utils/error-helper';
 
 const sqliteDs = new SQLiteDataSource();
 const apiDs = new ApiDataSource();
 const routeRepository = new RouteRepositoryImpl(sqliteDs, apiDs);
+
+export interface ActionResult {
+  ok: boolean;
+  error?: string;
+  queuedOffline?: boolean;
+}
 
 interface RoutesState {
   rutas: RouteModel[];
@@ -33,12 +40,12 @@ interface RoutesState {
   cargarConductores: () => Promise<void>;
   seleccionarRuta: (ruta: RouteModel) => void;
   evaluarRetrasoRuta: (rutaId: string) => Promise<void>;
-  crearRuta: (dto: any) => Promise<boolean>;
-  actualizarEstadoRuta: (rutaId: string, nuevoEstado: string, motivo?: string) => Promise<boolean>;
-  suspenderRuta: (rutaId: string, dto: SuspendRoutePayload) => Promise<boolean>;
-  registrarPreInspeccion: (rutaId: string, dto: PreInspectionPayload) => Promise<{ ok: boolean; queuedOffline?: boolean; error?: string }>;
-  registrarPodEntrega: (rutaId: string, dto: PodPayload) => Promise<{ ok: boolean; queuedOffline?: boolean; error?: string }>;
-  reportarIncidenteVial: (dto: ReportIncidentPayload) => Promise<{ ok: boolean; queuedOffline?: boolean; error?: string }>;
+  crearRuta: (dto: any) => Promise<ActionResult>;
+  actualizarEstadoRuta: (rutaId: string, nuevoEstado: string, motivo?: string) => Promise<ActionResult>;
+  suspenderRuta: (rutaId: string, dto: SuspendRoutePayload) => Promise<ActionResult>;
+  registrarPreInspeccion: (rutaId: string, dto: PreInspectionPayload) => Promise<ActionResult>;
+  registrarPodEntrega: (rutaId: string, dto: PodPayload) => Promise<ActionResult>;
+  reportarIncidenteVial: (dto: ReportIncidentPayload) => Promise<ActionResult>;
   sincronizarOffline: () => Promise<{ synced: number; remaining: number }>;
 }
 
@@ -55,8 +62,8 @@ export const useRoutesStore = create<RoutesState>((set, get) => ({
     try {
       const conductores = await routeRepository.getDrivers();
       set({ conductores });
-    } catch (e) {
-      console.warn('Error cargando conductores:', e);
+    } catch {
+      // Silencioso en caso de desconexión temporal
     }
   },
 
@@ -97,23 +104,29 @@ export const useRoutesStore = create<RoutesState>((set, get) => ({
     try {
       const resultado = await routeRepository.evaluateRouteDelay(rutaId);
       set({ evaluacionRetraso: resultado });
-    } catch (e) {
-      console.warn('Error calculando retraso:', e);
+    } catch {
+      // Fallback ya cubierto por el repositorio offline
     }
   },
 
-  crearRuta: async (dto: any) => {
+  crearRuta: async (dto: any): Promise<ActionResult> => {
     try {
       await routeRepository.createRoute(dto);
       await get().cargarDatos();
-      return true;
+      return { ok: true };
     } catch (e) {
-      console.error('Error al crear ruta:', e);
-      return false;
+      return {
+        ok: false,
+        error: obtenerMensajeErrorAmigable(e, 'No se pudo despachar la ruta solicitada.'),
+      };
     }
   },
 
-  actualizarEstadoRuta: async (rutaId: string, nuevoEstado: string, motivo?: string) => {
+  actualizarEstadoRuta: async (
+    rutaId: string,
+    nuevoEstado: string,
+    motivo?: string,
+  ): Promise<ActionResult> => {
     try {
       await routeRepository.updateRouteStatus(rutaId, nuevoEstado, motivo);
       if (nuevoEstado === 'en_ruta') {
@@ -122,61 +135,68 @@ export const useRoutesStore = create<RoutesState>((set, get) => ({
         await stopBackgroundTelemetry();
       }
       await get().cargarDatos();
-      return true;
+      return { ok: true };
     } catch (e) {
-      console.error('Error al actualizar estado:', e);
-      throw e;
+      return {
+        ok: false,
+        error: obtenerMensajeErrorAmigable(e, 'No se pudo cambiar el estado del viaje.'),
+      };
     }
   },
 
-  suspenderRuta: async (rutaId: string, dto: SuspendRoutePayload) => {
+  suspenderRuta: async (rutaId: string, dto: SuspendRoutePayload): Promise<ActionResult> => {
     try {
       await routeRepository.suspendRoute(rutaId, dto);
       await get().cargarDatos();
-      return true;
+      return { ok: true };
     } catch (e) {
-      console.error('Error al suspender ruta:', e);
-      throw e;
+      return {
+        ok: false,
+        error: obtenerMensajeErrorAmigable(e, 'No se pudo suspender el viaje.'),
+      };
     }
   },
 
-  registrarPreInspeccion: async (rutaId: string, dto: PreInspectionPayload) => {
+  registrarPreInspeccion: async (
+    rutaId: string,
+    dto: PreInspectionPayload,
+  ): Promise<ActionResult> => {
     try {
       const res = await routeRepository.submitPreInspection(rutaId, dto);
       const pendientesOffline = await offlineSyncManager.getPendingCount();
       set({ pendientesOffline });
       return { ok: true, queuedOffline: res.queuedOffline };
-    } catch (e: any) {
+    } catch (e) {
       return {
         ok: false,
-        error: e?.response?.data?.message || e?.message || 'Error al registrar inspección pre-operacional',
+        error: obtenerMensajeErrorAmigable(e, 'No se pudo registrar la inspección pre-operacional.'),
       };
     }
   },
 
-  registrarPodEntrega: async (rutaId: string, dto: PodPayload) => {
+  registrarPodEntrega: async (rutaId: string, dto: PodPayload): Promise<ActionResult> => {
     try {
       const res = await routeRepository.submitPod(rutaId, dto);
       await stopBackgroundTelemetry();
       await get().cargarDatos();
       return { ok: true, queuedOffline: res.queuedOffline };
-    } catch (e: any) {
+    } catch (e) {
       return {
         ok: false,
-        error: e?.response?.data?.message || e?.message || 'Error al registrar Prueba de Entrega (POD)',
+        error: obtenerMensajeErrorAmigable(e, 'No se pudo registrar la Prueba de Entrega Digital.'),
       };
     }
   },
 
-  reportarIncidenteVial: async (dto: ReportIncidentPayload) => {
+  reportarIncidenteVial: async (dto: ReportIncidentPayload): Promise<ActionResult> => {
     try {
       const res = await routeRepository.reportRoadIncident(dto);
       await get().cargarDatos();
       return { ok: true, queuedOffline: res.queuedOffline };
-    } catch (e: any) {
+    } catch (e) {
       return {
         ok: false,
-        error: e?.response?.data?.message || e?.message || 'Error al reportar novedad vial',
+        error: obtenerMensajeErrorAmigable(e, 'No se pudo enviar la novedad vial.'),
       };
     }
   },

@@ -21,7 +21,9 @@ import { SignaturePadModal, SignaturePodResult } from '../../src/presentation/co
 import { PreInspectionModal } from '../../src/presentation/components/PreInspectionModal';
 import { ReportIncidentModal } from '../../src/presentation/components/ReportIncidentModal';
 import { EmergencyButton } from '../../src/presentation/components/EmergencyButton';
+import { ToastBanner, ToastMessage, ToastType } from '../../src/presentation/components/ToastBanner';
 import { PreInspectionPayload } from '../../src/data/datasources/api.datasource';
+import { obtenerMensajeErrorAmigable } from '../../src/shared/utils/error-helper';
 import { offlineSyncManager } from '../../src/data/services/offline-sync.manager';
 import { getCurrentGpsCoordinates } from '../../src/data/services/telemetry-sync.service';
 import { useRouter } from 'expo-router';
@@ -192,6 +194,11 @@ export default function RutasScreen() {
   const [rutaSuspension, setRutaSuspension] = useState<RouteModel | null>(null);
   const [rutaPod, setRutaPod] = useState<RouteModel | null>(null);
   const [reportIncidentVisible, setReportIncidentVisible] = useState(false);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+
+  const showToast = (type: ToastType, message: string, title?: string) => {
+    setToast({ id: Date.now(), type, message, title });
+  };
 
   // Pestaña del modal: 'preset' o 'personalizado'
   const [tipoDespacho, setTipoDespacho] = useState<'preset' | 'personalizado'>('preset');
@@ -265,14 +272,20 @@ export default function RutasScreen() {
   const handleDispatchPreset = async (preset: typeof PRESET_FIXED_ROUTES[0]) => {
     setCreando(true);
     const etaPactado = new Date(Date.now() + preset.tiempoEstimadoBaseMin * 60000).toISOString();
-    await crearRuta({
+    const res = await crearRuta({
       ...preset,
       conductorId: conductorSeleccionadoId || undefined,
       etaPactado,
       estado: 'pendiente',
     });
     setCreando(false);
+    if (!res.ok) {
+      setModalVisible(false);
+      showToast('error', res.error || 'No se pudo despachar la ruta.', 'Despacho rechazado');
+      return;
+    }
     setModalVisible(false);
+    showToast('success', `Ruta ${preset.codigoManifiesto} despachada al conductor.`, 'Despacho creado');
   };
 
   // Despacho de Ruta Personalizada con Cálculo Automático OSRM
@@ -296,7 +309,7 @@ export default function RutasScreen() {
       const etaPactado = new Date(Date.now() + metrics.tiempoBaseMin * 60000).toISOString();
       const codigo = manifiestoInput.trim() || `MAN-${Date.now().toString().slice(-6)}`;
 
-      await crearRuta({
+      const res = await crearRuta({
         codigoManifiesto: codigo,
         origenNombre: origenCoords.nombre,
         origenLat: origenCoords.lat,
@@ -311,39 +324,72 @@ export default function RutasScreen() {
         estado: 'pendiente',
       });
 
+      if (!res.ok) {
+        setErrorDespacho(res.error || 'No se pudo despachar la ruta.');
+        showToast('error', res.error || 'No se pudo despachar la ruta.', 'Despacho rechazado');
+        return;
+      }
+
       setOrigenInput('');
       setDestinoInput('');
       setManifiestoInput('');
       setModalVisible(false);
-    } catch (e: any) {
-      setErrorDespacho(e?.message || 'Error al calcular y despachar la ruta.');
+      showToast('success', `Orden ${codigo} creada y asignada al conductor.`, 'Despacho creado');
+    } catch (e) {
+      const msg = obtenerMensajeErrorAmigable(e, 'No se pudo calcular y despachar la ruta.');
+      setErrorDespacho(msg);
+      showToast('error', msg, 'Error en despacho');
     } finally {
       setCreando(false);
     }
   };
 
   const handleUpdateStatus = async (routeId: string, nuevoEstado: string) => {
-    await actualizarEstadoRuta(routeId, nuevoEstado);
+    const res = await actualizarEstadoRuta(routeId, nuevoEstado);
+    if (!res.ok) {
+      showToast('error', res.error || 'No se pudo actualizar el estado del viaje.', 'No se puede iniciar');
+      return;
+    }
+    if (nuevoEstado === 'en_ruta') {
+      showToast('success', 'Viaje iniciado. Telemetría activa en carretera.', 'Viaje en curso');
+    } else if (nuevoEstado === 'completada') {
+      showToast('success', 'Entrega finalizada correctamente.', 'Viaje completado');
+    }
   };
 
   const handleConfirmPreInspection = async (payload: PreInspectionPayload) => {
     if (!rutaPreInspeccion) return;
     const res = await registrarPreInspeccion(rutaPreInspeccion.id, payload);
     if (!res.ok) {
+      showToast('error', res.error || 'Inspección pre-operacional rechazada.', 'Revisión fallida');
       throw new Error(res.error || 'No se pudo validar la inspección pre-operacional.');
     }
-    await actualizarEstadoRuta(rutaPreInspeccion.id, 'en_ruta', 'Inspección pre-operacional aprobada');
+    const startRes = await actualizarEstadoRuta(
+      rutaPreInspeccion.id,
+      'en_ruta',
+      'Inspección pre-operacional aprobada',
+    );
+    if (!startRes.ok) {
+      showToast('error', startRes.error || 'No se pudo iniciar el viaje.', 'No se puede iniciar');
+      throw new Error(startRes.error || 'No se pudo iniciar el viaje.');
+    }
+    showToast('success', 'Inspección aprobada y viaje iniciado en ruta.', 'Viaje en curso');
   };
 
   const handleConfirmSuspension = async (motivo: string, observaciones?: string) => {
     if (!rutaSuspension) return;
     const coords = await getCurrentGpsCoordinates(rutaSuspension.origenLat, rutaSuspension.origenLon);
-    await suspenderRuta(rutaSuspension.id, {
+    const res = await suspenderRuta(rutaSuspension.id, {
       motivo,
       observaciones,
       latitud: coords.latitude,
       longitud: coords.longitude,
     });
+    if (!res.ok) {
+      showToast('error', res.error || 'No se pudo suspender la ruta.', 'Suspensión rechazada');
+      throw new Error(res.error || 'No se pudo suspender la ruta.');
+    }
+    showToast('warning', 'Viaje puesto en suspensión con motivo registrado.', 'Viaje suspendido');
   };
 
   const handleConfirmPod = async (data: SignaturePodResult) => {
@@ -356,12 +402,15 @@ export default function RutasScreen() {
       longitudEntrega: coords.longitude,
     });
     if (!res.ok) {
+      showToast('error', res.error || 'No se pudo registrar la Prueba de Entrega Digital.', 'Error en POD');
       throw new Error(res.error || 'No se pudo registrar la Prueba de Entrega Digital.');
     }
+    showToast('success', 'Prueba de Entrega Digital certificada y viaje finalizado.', 'Entrega completada');
   };
 
   return (
     <View style={styles.container}>
+      <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
       {/* Tarjeta de Perfil, Rol y Estado del Usuario */}
       <View style={styles.userBar}>
         <View style={styles.userInfo}>
