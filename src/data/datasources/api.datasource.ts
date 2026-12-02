@@ -12,6 +12,26 @@ export interface SuspendRoutePayload {
   longitud?: number;
 }
 
+export interface CancelRoutePayload {
+  motivo: string;
+}
+
+export interface ReassignRoutePayload {
+  conductorId?: string;
+  codigoManifiesto?: string;
+  origenNombre?: string;
+  origenLat?: number;
+  origenLon?: number;
+  destinoNombre?: string;
+  destinoLat?: number;
+  destinoLon?: number;
+  etaPactado?: string;
+  distanciaTotalKm?: number;
+  tiempoEstimadoBaseMin?: number;
+  estado?: string;
+  motivo?: string;
+}
+
 export interface PreInspectionPayload {
   frenos: boolean;
   nivelAceite: boolean;
@@ -105,6 +125,16 @@ export class ApiDataSource {
 
   async suspendRoute(routeId: string, dto: SuspendRoutePayload): Promise<RouteModel> {
     const response = await this.client.patch<RouteModel>(`/routes/${routeId}/suspend`, dto);
+    return response.data;
+  }
+
+  async cancelRoute(routeId: string, dto: CancelRoutePayload): Promise<RouteModel> {
+    const response = await this.client.patch<RouteModel>(`/routes/${routeId}/cancel`, dto);
+    return response.data;
+  }
+
+  async reassignRoute(routeId: string, dto: ReassignRoutePayload): Promise<RouteModel> {
+    const response = await this.client.patch<RouteModel>(`/routes/${routeId}/reassign`, dto);
     return response.data;
   }
 

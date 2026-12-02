@@ -5,8 +5,10 @@ import { IncidentModel } from '../../domain/entities/incident.model';
 import { SQLiteDataSource } from '../datasources/sqlite.datasource';
 import {
   ApiDataSource,
+  CancelRoutePayload,
   PodPayload,
   PreInspectionPayload,
+  ReassignRoutePayload,
   ReportIncidentPayload,
   SuspendRoutePayload,
 } from '../datasources/api.datasource';
@@ -122,6 +124,18 @@ export class RouteRepositoryImpl implements IRouteRepository {
       }
       throw error;
     }
+  }
+
+  async cancelRoute(routeId: string, dto: CancelRoutePayload): Promise<RouteModel> {
+    const updated = await this.apiDs.cancelRoute(routeId, dto);
+    await this.sqliteDs.saveRoutes([updated]);
+    return updated;
+  }
+
+  async reassignRoute(routeId: string, dto: ReassignRoutePayload): Promise<RouteModel> {
+    const updated = await this.apiDs.reassignRoute(routeId, dto);
+    await this.sqliteDs.saveRoutes([updated]);
+    return updated;
   }
 
   async submitPreInspection(

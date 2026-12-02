@@ -5,8 +5,10 @@ import { RouteRepositoryImpl } from '../../data/repositories/route.repository.im
 import { SQLiteDataSource } from '../../data/datasources/sqlite.datasource';
 import {
   ApiDataSource,
+  CancelRoutePayload,
   PodPayload,
   PreInspectionPayload,
+  ReassignRoutePayload,
   ReportIncidentPayload,
   SuspendRoutePayload,
 } from '../../data/datasources/api.datasource';
@@ -43,6 +45,8 @@ interface RoutesState {
   crearRuta: (dto: any) => Promise<ActionResult>;
   actualizarEstadoRuta: (rutaId: string, nuevoEstado: string, motivo?: string) => Promise<ActionResult>;
   suspenderRuta: (rutaId: string, dto: SuspendRoutePayload) => Promise<ActionResult>;
+  cancelarRuta: (rutaId: string, dto: CancelRoutePayload) => Promise<ActionResult>;
+  reasignarRuta: (rutaId: string, dto: ReassignRoutePayload) => Promise<ActionResult>;
   registrarPreInspeccion: (rutaId: string, dto: PreInspectionPayload) => Promise<ActionResult>;
   registrarPodEntrega: (rutaId: string, dto: PodPayload) => Promise<ActionResult>;
   reportarIncidenteVial: (dto: ReportIncidentPayload) => Promise<ActionResult>;
@@ -153,6 +157,32 @@ export const useRoutesStore = create<RoutesState>((set, get) => ({
       return {
         ok: false,
         error: obtenerMensajeErrorAmigable(e, 'No se pudo suspender el viaje.'),
+      };
+    }
+  },
+
+  cancelarRuta: async (rutaId: string, dto: CancelRoutePayload): Promise<ActionResult> => {
+    try {
+      await routeRepository.cancelRoute(rutaId, dto);
+      await Promise.all([get().cargarDatos(), get().cargarConductores()]);
+      return { ok: true };
+    } catch (e) {
+      return {
+        ok: false,
+        error: obtenerMensajeErrorAmigable(e, 'No se pudo cancelar el viaje.'),
+      };
+    }
+  },
+
+  reasignarRuta: async (rutaId: string, dto: ReassignRoutePayload): Promise<ActionResult> => {
+    try {
+      await routeRepository.reassignRoute(rutaId, dto);
+      await Promise.all([get().cargarDatos(), get().cargarConductores()]);
+      return { ok: true };
+    } catch (e) {
+      return {
+        ok: false,
+        error: obtenerMensajeErrorAmigable(e, 'No se pudo cambiar o reasignar el viaje.'),
       };
     }
   },

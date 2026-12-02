@@ -10,6 +10,7 @@ import {
   ActivityIndicator,
   ScrollView,
   TextInput,
+  useWindowDimensions,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../src/presentation/context/AuthContext';
@@ -17,154 +18,50 @@ import { useRoutesStore } from '../../src/presentation/stores/routes.store';
 import { RouteCard } from '../../src/presentation/components/RouteCard';
 import { RouteModel } from '../../src/domain/entities/route.model';
 import { SuspensionModal } from '../../src/presentation/components/SuspensionModal';
-import { SignaturePadModal, SignaturePodResult } from '../../src/presentation/components/SignaturePadModal';
+import {
+  SignaturePadModal,
+  SignaturePodResult,
+} from '../../src/presentation/components/SignaturePadModal';
 import { PreInspectionModal } from '../../src/presentation/components/PreInspectionModal';
 import { ReportIncidentModal } from '../../src/presentation/components/ReportIncidentModal';
 import { EmergencyButton } from '../../src/presentation/components/EmergencyButton';
-import { ToastBanner, ToastMessage, ToastType } from '../../src/presentation/components/ToastBanner';
-import { PreInspectionPayload } from '../../src/data/datasources/api.datasource';
+import {
+  ToastBanner,
+  ToastMessage,
+  ToastType,
+} from '../../src/presentation/components/ToastBanner';
+import { OperatorRouteManageModal } from '../../src/presentation/components/OperatorRouteManageModal';
+import {
+  PreInspectionPayload,
+  ReassignRoutePayload,
+} from '../../src/data/datasources/api.datasource';
 import { obtenerMensajeErrorAmigable } from '../../src/shared/utils/error-helper';
 import { offlineSyncManager } from '../../src/data/services/offline-sync.manager';
 import { getCurrentGpsCoordinates } from '../../src/data/services/telemetry-sync.service';
+import {
+  calculateRoadMetrics,
+  geocodeLocation,
+  PRESET_FIXED_ROUTES,
+  PresetFixedRoute,
+} from '../../src/shared/utils/route-geocoder';
+import { formatearHoraColombia } from '../../src/shared/utils/formatters';
 import { useRouter } from 'expo-router';
 
-const LOGISTIC_NODES: Record<string, { lat: number; lon: number }> = {
-  bogota: { lat: 4.711, lon: -74.0721 },
-  medellin: { lat: 6.2442, lon: -75.5812 },
-  cali: { lat: 3.4516, lon: -76.532 },
-  barranquilla: { lat: 10.9685, lon: -74.7813 },
-  cartagena: { lat: 10.391, lon: -75.4794 },
-  bucaramanga: { lat: 7.1254, lon: -73.1198 },
-  pereira: { lat: 4.8133, lon: -75.6961 },
-  manizales: { lat: 5.0689, lon: -75.5174 },
-  ibague: { lat: 4.4389, lon: -75.2322 },
-  cucuta: { lat: 7.8939, lon: -72.5078 },
-  'santa marta': { lat: 11.2408, lon: -74.199 },
-  buenaventura: { lat: 3.8801, lon: -77.0312 },
-  pasto: { lat: 1.2136, lon: -77.2811 },
-  villavicencio: { lat: 4.142, lon: -73.6266 },
-  neiva: { lat: 2.9273, lon: -75.2819 },
-  armenia: { lat: 4.5339, lon: -75.6811 },
-  girardot: { lat: 4.3014, lon: -74.8061 },
-  tunja: { lat: 5.5353, lon: -73.3678 },
-};
+type RouteFilter = 'todas' | 'activas' | 'pendientes' | 'completadas' | 'canceladas';
 
-async function geocodeLocation(query: string): Promise<{ lat: number; lon: number; nombre: string }> {
-  const clean = query.trim();
-  const normalized = clean.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-
-  for (const [key, coords] of Object.entries(LOGISTIC_NODES)) {
-    if (normalized.includes(key)) {
-      return { lat: coords.lat, lon: coords.lon, nombre: clean };
-    }
-  }
-
-  try {
-    const res = await fetch(
-      `https://nominatim.openstreetmap.org/search?format=json&countrycodes=co&limit=1&q=${encodeURIComponent(
-        clean,
-      )}`,
-    );
-    const data = await res.json();
-    if (data && data.length > 0) {
-      return {
-        lat: parseFloat(data[0].lat),
-        lon: parseFloat(data[0].lon),
-        nombre: clean,
-      };
-    }
-  } catch (e) {
-    console.warn('Error en geocodificación:', e);
-  }
-
-  return { lat: 4.711, lon: -74.0721, nombre: clean };
-}
-
-async function calculateRoadMetrics(
-  origenLat: number,
-  origenLon: number,
-  destinoLat: number,
-  destinoLon: number,
-): Promise<{ distanciaKm: number; tiempoBaseMin: number }> {
-  try {
-    const url = `https://router.project-osrm.org/route/v1/driving/${origenLon},${origenLat};${destinoLon},${destinoLat}?overview=false`;
-    const res = await fetch(url);
-    const data = await res.json();
-    if (data.routes && data.routes.length > 0) {
-      const distanceMeters = data.routes[0].distance;
-      const durationSeconds = data.routes[0].duration;
-      return {
-        distanciaKm: Math.round((distanceMeters / 1000) * 10) / 10,
-        tiempoBaseMin: Math.round(durationSeconds / 60),
-      };
-    }
-  } catch (e) {
-    console.warn('Error en cálculo OSRM:', e);
-  }
-
-  const dLat = (destinoLat - origenLat) * (Math.PI / 180);
-  const dLon = (destinoLon - origenLon) * (Math.PI / 180);
-  const a =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos(origenLat * (Math.PI / 180)) *
-      Math.cos(destinoLat * (Math.PI / 180)) *
-      Math.sin(dLon / 2) *
-      Math.sin(dLon / 2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  const kmDirecto = 6371 * c;
-  const kmCarretera = Math.round(kmDirecto * 1.35 * 10) / 10;
-  const minEstimados = Math.round((kmCarretera / 45) * 60);
-  return { distanciaKm: kmCarretera, tiempoBaseMin: minEstimados };
-}
-
-const PRESET_FIXED_ROUTES = [
-  {
-    codigoManifiesto: 'MAN-40-BOG-GIR',
-    origenNombre: 'Bogotá (Terminal Carga)',
-    origenLat: 4.711,
-    origenLon: -74.0721,
-    destinoNombre: 'Girardot (Centro Logístico)',
-    destinoLat: 4.3014,
-    destinoLon: -74.8061,
-    distanciaTotalKm: 135.5,
-    tiempoEstimadoBaseMin: 180,
-  },
-  {
-    codigoManifiesto: 'MAN-25-BOG-MED',
-    origenNombre: 'Bogotá (Terminal Salitre)',
-    origenLat: 4.6533,
-    origenLon: -74.1089,
-    destinoNombre: 'Medellín (Parque Industrial)',
-    destinoLat: 6.2442,
-    destinoLon: -75.5812,
-    distanciaTotalKm: 420.0,
-    tiempoEstimadoBaseMin: 480,
-  },
-  {
-    codigoManifiesto: 'MAN-40-CAL-BUE',
-    origenNombre: 'Cali (Zona Franca)',
-    origenLat: 3.4516,
-    origenLon: -76.532,
-    destinoNombre: 'Buenaventura (Puerto Marítimo)',
-    destinoLat: 3.8801,
-    destinoLon: -77.0312,
-    distanciaTotalKm: 125.0,
-    tiempoEstimadoBaseMin: 150,
-  },
-  {
-    codigoManifiesto: 'MAN-29-MED-MAN',
-    origenNombre: 'Medellín (Centro Logístico)',
-    origenLat: 6.2442,
-    origenLon: -75.5812,
-    destinoNombre: 'Manizales (Terminal)',
-    destinoLat: 5.0689,
-    destinoLon: -75.5174,
-    distanciaTotalKm: 215.0,
-    tiempoEstimadoBaseMin: 280,
-  },
+const FILTER_OPTIONS: Array<{ key: RouteFilter; label: string }> = [
+  { key: 'todas', label: 'Todas' },
+  { key: 'activas', label: 'Activas' },
+  { key: 'pendientes', label: 'Pendientes' },
+  { key: 'completadas', label: 'Completadas' },
+  { key: 'canceladas', label: 'Canceladas' },
 ];
 
 export default function RutasScreen() {
+  const { width } = useWindowDimensions();
+  const numColumns = width >= 1200 ? 3 : width >= 768 ? 2 : 1;
+  const isWideDesktop = width >= 900;
+
   const { usuario } = useAuth();
   const {
     rutas,
@@ -179,6 +76,8 @@ export default function RutasScreen() {
     crearRuta,
     actualizarEstadoRuta,
     suspenderRuta,
+    cancelarRuta,
+    reasignarRuta,
     registrarPreInspeccion,
     registrarPodEntrega,
     reportarIncidenteVial,
@@ -190,22 +89,27 @@ export default function RutasScreen() {
   const [modalVisible, setModalVisible] = useState(false);
   const [creando, setCreando] = useState(false);
   const [conductorSeleccionadoId, setConductorSeleccionadoId] = useState<string>('');
+  const [filtroEstado, setFiltroEstado] = useState<RouteFilter>('todas');
+
   const [rutaPreInspeccion, setRutaPreInspeccion] = useState<RouteModel | null>(null);
   const [rutaSuspension, setRutaSuspension] = useState<RouteModel | null>(null);
   const [rutaPod, setRutaPod] = useState<RouteModel | null>(null);
+  const [manageTarget, setManageTarget] = useState<{
+    route: RouteModel;
+    mode: 'reassign' | 'cancel';
+  } | null>(null);
   const [reportIncidentVisible, setReportIncidentVisible] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
-  const showToast = (type: ToastType, message: string, title?: string) => {
-    setToast({ id: Date.now(), type, message, title });
-  };
-
-  // Pestaña del modal: 'preset' o 'personalizado'
   const [tipoDespacho, setTipoDespacho] = useState<'preset' | 'personalizado'>('preset');
   const [origenInput, setOrigenInput] = useState('');
   const [destinoInput, setDestinoInput] = useState('');
   const [manifiestoInput, setManifiestoInput] = useState('');
   const [errorDespacho, setErrorDespacho] = useState<string | null>(null);
+
+  const showToast = (type: ToastType, message: string, title?: string) => {
+    setToast({ id: Date.now(), type, message, title });
+  };
 
   useEffect(() => {
     cargarDatos();
@@ -232,7 +136,6 @@ export default function RutasScreen() {
   const esOperador = rolActual === 'operador';
   const esConductor = rolActual === 'conductor';
 
-  // Viaje en curso activo del conductor
   const viajeActivoConductor = useMemo(() => {
     if (!esConductor) return null;
     return (
@@ -246,13 +149,30 @@ export default function RutasScreen() {
 
   const tieneViajeActivo = Boolean(viajeActivoConductor);
 
-  // Alerta para conductor: órdenes pendientes por aceptar
   const rutasPendientesConductor = useMemo(() => {
     if (!esConductor) return [];
     return rutas.filter(
       (r) => r.estado === 'pendiente' && (!usuario?.id || r.usuarioId === usuario.id),
     );
   }, [rutas, esConductor, usuario]);
+
+  const rutasFiltradas = useMemo(() => {
+    switch (filtroEstado) {
+      case 'activas':
+        return rutas.filter(
+          (r) => r.estado === 'en_ruta' || r.estado === 'en_suspension' || r.estado === 'retrasada',
+        );
+      case 'pendientes':
+        return rutas.filter((r) => r.estado === 'pendiente');
+      case 'completadas':
+        return rutas.filter((r) => r.estado === 'completada');
+      case 'canceladas':
+        return rutas.filter((r) => r.estado === 'cancelada');
+      case 'todas':
+      default:
+        return rutas;
+    }
+  }, [rutas, filtroEstado]);
 
   const handleSelectRoute = (ruta: RouteModel) => {
     seleccionarRuta(ruta);
@@ -268,8 +188,7 @@ export default function RutasScreen() {
     setActualizando(false);
   };
 
-  // Despacho de Preset Fijo
-  const handleDispatchPreset = async (preset: typeof PRESET_FIXED_ROUTES[0]) => {
+  const handleDispatchPreset = async (preset: PresetFixedRoute) => {
     setCreando(true);
     const etaPactado = new Date(Date.now() + preset.tiempoEstimadoBaseMin * 60000).toISOString();
     const res = await crearRuta({
@@ -288,7 +207,6 @@ export default function RutasScreen() {
     showToast('success', `Ruta ${preset.codigoManifiesto} despachada al conductor.`, 'Despacho creado');
   };
 
-  // Despacho de Ruta Personalizada con Cálculo Automático OSRM
   const handleCustomDispatch = async () => {
     if (!origenInput.trim() || !destinoInput.trim()) {
       setErrorDespacho('Ingrese la dirección o ciudad de salida y de entrada.');
@@ -392,6 +310,24 @@ export default function RutasScreen() {
     showToast('warning', 'Viaje puesto en suspensión con motivo registrado.', 'Viaje suspendido');
   };
 
+  const handleConfirmReassign = async (routeId: string, payload: ReassignRoutePayload) => {
+    const res = await reasignarRuta(routeId, payload);
+    if (!res.ok) {
+      showToast('error', res.error || 'No se pudo cambiar o reasignar el viaje.', 'Cambio rechazado');
+      throw new Error(res.error || 'No se pudo cambiar o reasignar el viaje.');
+    }
+    showToast('success', 'Viaje actualizado y reasignado correctamente.', 'Cambio aplicado');
+  };
+
+  const handleConfirmCancel = async (routeId: string, motivo: string) => {
+    const res = await cancelarRuta(routeId, { motivo });
+    if (!res.ok) {
+      showToast('error', res.error || 'No se pudo cancelar el viaje.', 'Cancelación rechazada');
+      throw new Error(res.error || 'No se pudo cancelar el viaje.');
+    }
+    showToast('warning', 'Orden cancelada y conductor liberado.', 'Viaje cancelado');
+  };
+
   const handleConfirmPod = async (data: SignaturePodResult) => {
     if (!rutaPod) return;
     const coords = await getCurrentGpsCoordinates(rutaPod.destinoLat, rutaPod.destinoLon);
@@ -411,7 +347,8 @@ export default function RutasScreen() {
   return (
     <View style={styles.container}>
       <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
-      {/* Tarjeta de Perfil, Rol y Estado del Usuario */}
+
+      {/* Barra de Perfil, Rol y Estado del Usuario */}
       <View style={styles.userBar}>
         <View style={styles.userInfo}>
           <Text style={styles.userName}>{usuario?.nombre || 'Usuario Conectado'}</Text>
@@ -439,11 +376,7 @@ export default function RutasScreen() {
               }
               size={12}
               color={
-                esOperador
-                  ? '#4338ca'
-                  : rolActual === 'consulta'
-                  ? '#b45309'
-                  : '#15803d'
+                esOperador ? '#4338ca' : rolActual === 'consulta' ? '#b45309' : '#15803d'
               }
               style={{ marginRight: 4 }}
             />
@@ -467,52 +400,85 @@ export default function RutasScreen() {
         </View>
       </View>
 
-      {/* Banner de Viaje Activo en Curso para el Conductor */}
-      {esConductor && viajeActivoConductor && (
-        <View style={styles.activeTripBanner}>
-          <View style={styles.activeTripHeader}>
-            <Ionicons name="navigate-circle" size={18} color="#1d4ed8" style={{ marginRight: 6 }} />
-            <Text style={styles.activeTripTitle}>VIAJE EN CURSO ACTIVO</Text>
-            <View
-              style={[
-                styles.activeTripBadge,
-                viajeActivoConductor.estado === 'en_suspension'
-                  ? styles.badgeSuspended
-                  : styles.badgeEnRuta,
-              ]}
-            >
-              <Text style={styles.activeTripBadgeText}>
-                {viajeActivoConductor.estado === 'en_suspension' ? 'EN SUSPENSIÓN' : 'EN RUTA'}
+      {/* Banners compactos responsivos (en PC van en fila horizontal para evitar scroll excesivo) */}
+      <View style={[styles.topWorkspace, isWideDesktop && styles.topWorkspaceRow]}>
+        {esOperador && (
+          <View style={[styles.operatorCard, isWideDesktop && styles.topPanelHalf]}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.operatorTitle}>Panel de Despacho</Text>
+              <Text style={styles.operatorSubtitle}>
+                Cree, cambie, suspenda o cancele viajes de la flota
               </Text>
             </View>
+            <TouchableOpacity
+              style={styles.dispatchButton}
+              onPress={() => setModalVisible(true)}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="add-circle" size={16} color="#ffffff" style={{ marginRight: 4 }} />
+              <Text style={styles.dispatchButtonText}>Despachar Ruta</Text>
+            </TouchableOpacity>
           </View>
-          <Text style={styles.activeTripRoute}>
-            Salida: {viajeActivoConductor.origenNombre} → Entrada: {viajeActivoConductor.destinoNombre}
-          </Text>
-          <Text style={styles.activeTripNote}>
-            Debe finalizar la entrega de este viaje antes de aceptar o iniciar una nueva orden.
-          </Text>
-        </View>
-      )}
+        )}
 
-      {/* Alerta de Órdenes Pendientes para el Conductor */}
-      {esConductor && rutasPendientesConductor.length > 0 && (
-        <View style={styles.conductorAlertCard}>
-          <Ionicons name="notifications-circle" size={24} color="#b45309" style={{ marginRight: 8 }} />
-          <View style={{ flex: 1 }}>
-            <Text style={styles.conductorAlertTitle}>
-              Tiene {rutasPendientesConductor.length} orden(es) pendiente(s) por tomar
-            </Text>
-            <Text style={styles.conductorAlertSub}>
-              {tieneViajeActivo
-                ? 'Finalice su viaje activo para habilitar el inicio de la siguiente ruta.'
-                : 'Pulse "Aceptar e Iniciar Viaje" en la tarjeta para comenzar el recorrido.'}
+        {esConductor && viajeActivoConductor && (
+          <View style={[styles.activeTripBanner, isWideDesktop && styles.topPanelHalf]}>
+            <View style={styles.activeTripHeader}>
+              <Ionicons name="navigate-circle" size={16} color="#1d4ed8" style={{ marginRight: 5 }} />
+              <Text style={styles.activeTripTitle}>VIAJE ACTIVO</Text>
+              <View
+                style={[
+                  styles.activeTripBadge,
+                  viajeActivoConductor.estado === 'en_suspension'
+                    ? styles.badgeSuspended
+                    : styles.badgeEnRuta,
+                ]}
+              >
+                <Text style={styles.activeTripBadgeText}>
+                  {viajeActivoConductor.estado === 'en_suspension' ? 'SUSPENDIDA' : 'EN RUTA'}
+                </Text>
+              </View>
+            </View>
+            <Text style={styles.activeTripRoute} numberOfLines={1}>
+              {viajeActivoConductor.origenNombre} → {viajeActivoConductor.destinoNombre}
             </Text>
           </View>
-        </View>
-      )}
+        )}
 
-      {/* Barra de Herramientas en Cabina (Conductor) y Sincronización Offline */}
+        {evaluacionRetraso && (
+          <View
+            style={[
+              styles.alertBox,
+              evaluacionRetraso.isDelayed ? styles.alertDelayed : styles.alertOk,
+              isWideDesktop && styles.topPanelHalf,
+            ]}
+          >
+            <View style={styles.alertRowTop}>
+              <Ionicons
+                name={evaluacionRetraso.isDelayed ? 'warning' : 'checkmark-circle'}
+                size={16}
+                color={evaluacionRetraso.isDelayed ? '#dc2626' : '#15803d'}
+                style={{ marginRight: 6 }}
+              />
+              <Text style={styles.alertTitle} numberOfLines={1}>
+                {evaluacionRetraso.isDelayed
+                  ? `INCIDENTES VIALES: +${evaluacionRetraso.deltaMinutes} min`
+                  : 'CRONOGRAMA AL DÍA'}
+              </Text>
+              <TouchableOpacity style={styles.mapButton} onPress={handleOpenMap}>
+                <Ionicons name="map-outline" size={13} color="#ffffff" style={{ marginRight: 4 }} />
+                <Text style={styles.mapButtonText}>Mapa</Text>
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.alertSub} numberOfLines={1}>
+              Afectaciones: {evaluacionRetraso.affectingIncidentsCount} · ETA:{' '}
+              {formatearHoraColombia(evaluacionRetraso.recalculatedEta)}
+            </Text>
+          </View>
+        )}
+      </View>
+
+      {/* Herramientas de Cabina para Conductor */}
       {esConductor && (
         <View style={styles.cabinToolsBar}>
           <TouchableOpacity
@@ -533,6 +499,18 @@ export default function RutasScreen() {
         </View>
       )}
 
+      {esConductor && rutasPendientesConductor.length > 0 && (
+        <View style={styles.conductorAlertCard}>
+          <Ionicons name="notifications-circle" size={20} color="#b45309" style={{ marginRight: 8 }} />
+          <Text style={styles.conductorAlertTitle} numberOfLines={2}>
+            Tiene {rutasPendientesConductor.length} orden(es) pendiente(s).{' '}
+            {tieneViajeActivo
+              ? 'Finalice su viaje activo para habilitar la siguiente.'
+              : 'Pulse Aceptar e Iniciar Viaje para comenzar.'}
+          </Text>
+        </View>
+      )}
+
       {pendientesOffline > 0 && (
         <TouchableOpacity
           style={styles.offlineBanner}
@@ -546,31 +524,33 @@ export default function RutasScreen() {
         </TouchableOpacity>
       )}
 
-      {/* Panel Exclusivo para el Rol Operador */}
-      {esOperador && (
-        <View style={styles.operatorCard}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.operatorTitle}>Panel de Despacho (Operador)</Text>
-            <Text style={styles.operatorSubtitle}>
-              Cree rutas por dirección o catálogo y asígnelas al conductor
-            </Text>
-          </View>
-          <TouchableOpacity
-            style={styles.dispatchButton}
-            onPress={() => setModalVisible(true)}
-            activeOpacity={0.8}
-          >
-            <Ionicons name="add-circle" size={16} color="#ffffff" style={{ marginRight: 4 }} />
-            <Text style={styles.dispatchButtonText}>Despachar Ruta</Text>
-          </TouchableOpacity>
-        </View>
-      )}
-
-      {/* Barra de Acciones y Conteo */}
+      {/* Barra de Título, Filtros de Estado y Botón Actualizar */}
       <View style={styles.topActions}>
         <Text style={styles.headerTitle}>
-          {esOperador ? 'Todas las Rutas Despachadas' : 'Mis Rutas Asignadas'} ({rutas.length})
+          {esOperador ? 'Rutas Despachadas' : 'Mis Rutas'} ({rutasFiltradas.length}/{rutas.length})
         </Text>
+
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.filterChipsRow}
+        >
+          {FILTER_OPTIONS.map((opt) => {
+            const active = filtroEstado === opt.key;
+            return (
+              <TouchableOpacity
+                key={opt.key}
+                style={[styles.filterChip, active && styles.filterChipActive]}
+                onPress={() => setFiltroEstado(opt.key)}
+              >
+                <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>
+                  {opt.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+
         <TouchableOpacity
           style={styles.refreshButton}
           onPress={handleRefresh}
@@ -580,7 +560,7 @@ export default function RutasScreen() {
           {actualizando || cargando ? (
             <ActivityIndicator size="small" color="#1e3a8a" style={{ marginRight: 4 }} />
           ) : (
-            <Ionicons name="sync-outline" size={16} color="#1e3a8a" style={{ marginRight: 4 }} />
+            <Ionicons name="sync-outline" size={15} color="#1e3a8a" style={{ marginRight: 4 }} />
           )}
           <Text style={styles.refreshButtonText}>
             {actualizando || cargando ? 'Actualizando...' : 'Actualizar'}
@@ -588,75 +568,55 @@ export default function RutasScreen() {
         </TouchableOpacity>
       </View>
 
-      {/* Alerta de Retraso por Incidentes Viales */}
-      {evaluacionRetraso && (
-        <View
-          style={[
-            styles.alertBox,
-            evaluacionRetraso.isDelayed ? styles.alertDelayed : styles.alertOk,
-          ]}
-        >
-          <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 4 }}>
-            <Ionicons
-              name={evaluacionRetraso.isDelayed ? 'warning' : 'checkmark-circle'}
-              size={18}
-              color={evaluacionRetraso.isDelayed ? '#dc2626' : '#15803d'}
-              style={{ marginRight: 6 }}
-            />
-            <Text style={styles.alertTitle}>
-              {evaluacionRetraso.isDelayed
-                ? `INCIDENTES VIALES: +${evaluacionRetraso.deltaMinutes} min DE RETRASO`
-                : 'TIEMPO ESTIMADO EN CRONOGRAMA'}
-            </Text>
-          </View>
-          <Text style={styles.alertSub}>
-            Afectaciones activas en ruta: {evaluacionRetraso.affectingIncidentsCount} | ETA:{' '}
-            {new Date(evaluacionRetraso.recalculatedEta).toLocaleTimeString([], {
-              hour: '2-digit',
-              minute: '2-digit',
-            })}
-          </Text>
-          <TouchableOpacity style={styles.mapButton} onPress={handleOpenMap}>
-            <Ionicons name="map-outline" size={14} color="#ffffff" style={{ marginRight: 4 }} />
-            <Text style={styles.mapButtonText}>Ver Mapa Vial</Text>
-          </TouchableOpacity>
-        </View>
-      )}
-
-      {/* Listado de Rutas */}
+      {/* Grid Responsivo de Tarjetas de Ruta */}
       <FlatList
-        data={rutas}
+        key={`routes-grid-${numColumns}`}
+        data={rutasFiltradas}
+        numColumns={numColumns}
         keyExtractor={(item) => item.id}
+        columnWrapperStyle={numColumns > 1 ? styles.gridRow : undefined}
         renderItem={({ item }) => (
-          <RouteCard
-            route={item}
-            isSelected={rutaSeleccionada?.id === item.id}
-            onPress={handleSelectRoute}
-            onUpdateStatus={handleUpdateStatus}
-            onRequestPreInspection={esConductor ? (r) => setRutaPreInspeccion(r) : undefined}
-            onRequestSuspend={(r) => setRutaSuspension(r)}
-            onRequestPod={(r) => setRutaPod(r)}
-            currentUserId={usuario?.id}
-            userRole={rolActual}
-            tieneViajeActivo={tieneViajeActivo}
-          />
+          <View
+            style={[
+              styles.cardSlot,
+              numColumns > 1 ? { flex: 1 / numColumns, maxWidth: `${100 / numColumns}%` } : null,
+            ]}
+          >
+            <RouteCard
+              route={item}
+              isSelected={rutaSeleccionada?.id === item.id}
+              onPress={handleSelectRoute}
+              onUpdateStatus={handleUpdateStatus}
+              onRequestPreInspection={esConductor ? (r) => setRutaPreInspeccion(r) : undefined}
+              onRequestSuspend={(r) => setRutaSuspension(r)}
+              onRequestPod={(r) => setRutaPod(r)}
+              onRequestOperatorManage={
+                esOperador ? (r) => setManageTarget({ route: r, mode: 'reassign' }) : undefined
+              }
+              onRequestCancel={
+                esOperador ? (r) => setManageTarget({ route: r, mode: 'cancel' }) : undefined
+              }
+              currentUserId={usuario?.id}
+              userRole={rolActual}
+              tieneViajeActivo={tieneViajeActivo}
+              containerStyle={numColumns > 1 ? styles.gridCardStretch : undefined}
+            />
+          </View>
         )}
-        refreshControl={
-          <RefreshControl refreshing={cargando} onRefresh={handleRefresh} />
-        }
+        refreshControl={<RefreshControl refreshing={cargando} onRefresh={handleRefresh} />}
         ListEmptyComponent={
           !cargando ? (
             <View style={styles.emptyContainer}>
-              <Ionicons name="trail-sign-outline" size={48} color="#94a3b8" />
-              <Text style={styles.emptyTitle}>Sin rutas activas</Text>
+              <Ionicons name="trail-sign-outline" size={44} color="#94a3b8" />
+              <Text style={styles.emptyTitle}>Sin rutas en esta vista</Text>
               <Text style={styles.emptyText}>
                 {esOperador
-                  ? 'Utilice el botón "Despachar Ruta" para crear una nueva asignación de carga.'
-                  : 'Las órdenes de despacho de carga son creadas y asignadas por la central de operaciones.'}
+                  ? 'Cambie el filtro o pulse Despachar Ruta para asignar un nuevo viaje.'
+                  : 'Las órdenes de despacho de carga son asignadas por la central de operaciones.'}
               </Text>
               <TouchableOpacity style={styles.emptyButton} onPress={handleRefresh}>
                 <Ionicons name="sync-outline" size={16} color="#ffffff" style={{ marginRight: 6 }} />
-                <Text style={styles.emptyButtonText}>Verificar Nuevos Despachos</Text>
+                <Text style={styles.emptyButtonText}>Verificar Despachos</Text>
               </TouchableOpacity>
             </View>
           ) : undefined
@@ -684,7 +644,6 @@ export default function RutasScreen() {
             </View>
 
             <ScrollView style={{ maxHeight: 460 }}>
-              {/* Sección 1: Selector de Conductor */}
               <Text style={styles.modalSectionLabel}>1. Seleccionar Conductor Asignado:</Text>
               {conductores.length === 0 ? (
                 <Text style={styles.noDriversText}>Cargando conductores disponibles...</Text>
@@ -710,7 +669,13 @@ export default function RutasScreen() {
                           style={{ marginRight: 6 }}
                         />
                         <View style={{ flex: 1 }}>
-                          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                          <View
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                            }}
+                          >
                             <Text
                               style={[
                                 styles.driverOptionName,
@@ -742,7 +707,6 @@ export default function RutasScreen() {
                 </View>
               )}
 
-              {/* Selector de Modo de Despacho */}
               <Text style={styles.modalSectionLabel}>2. Definición del Recorrido:</Text>
               <View style={styles.modeTabs}>
                 <TouchableOpacity
@@ -770,13 +734,17 @@ export default function RutasScreen() {
                     color={tipoDespacho === 'personalizado' ? '#1e3a8a' : '#64748b'}
                     style={{ marginRight: 4 }}
                   />
-                  <Text style={[styles.modeTabText, tipoDespacho === 'personalizado' && styles.modeTabTextActive]}>
+                  <Text
+                    style={[
+                      styles.modeTabText,
+                      tipoDespacho === 'personalizado' && styles.modeTabTextActive,
+                    ]}
+                  >
                     Dirección / Ciudad Libre
                   </Text>
                 </TouchableOpacity>
               </View>
 
-              {/* Modo 1: Corredores Frecuentes */}
               {tipoDespacho === 'preset' ? (
                 PRESET_FIXED_ROUTES.map((preset, index) => (
                   <TouchableOpacity
@@ -801,7 +769,6 @@ export default function RutasScreen() {
                   </TouchableOpacity>
                 ))
               ) : (
-                /* Modo 2: Formulario de Dirección / Ciudad Libre con Trazado OSRM */
                 <View style={styles.customFormBox}>
                   <Text style={styles.inputLabel}>Punto de Salida (Dirección o Ciudad Origen):</Text>
                   <TextInput
@@ -867,7 +834,17 @@ export default function RutasScreen() {
         </View>
       </Modal>
 
-      {/* Modales de Cabina del Conductor: Pre-Inspección, Suspensión Justificada, Firma POD y Novedad Vial */}
+      {/* Modales de Gestión Operativa y Cabina */}
+      <OperatorRouteManageModal
+        visible={Boolean(manageTarget)}
+        mode={manageTarget?.mode || 'reassign'}
+        route={manageTarget?.route || null}
+        conductores={conductores as any}
+        onClose={() => setManageTarget(null)}
+        onConfirmReassign={handleConfirmReassign}
+        onConfirmCancel={handleConfirmCancel}
+      />
+
       <PreInspectionModal
         visible={Boolean(rutaPreInspeccion)}
         routeLabel={
@@ -893,9 +870,7 @@ export default function RutasScreen() {
 
       <SignaturePadModal
         visible={Boolean(rutaPod)}
-        routeLabel={
-          rutaPod ? `${rutaPod.origenNombre} → ${rutaPod.destinoNombre}` : undefined
-        }
+        routeLabel={rutaPod ? `${rutaPod.origenNombre} → ${rutaPod.destinoNombre}` : undefined}
         onClose={() => setRutaPod(null)}
         onConfirm={handleConfirmPod}
       />
@@ -922,7 +897,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     backgroundColor: '#ffffff',
     paddingHorizontal: 16,
-    paddingVertical: 12,
+    paddingVertical: 10,
     borderBottomWidth: 1,
     borderBottomColor: '#e2e8f0',
   },
@@ -937,7 +912,7 @@ const styles = StyleSheet.create({
   userEmail: {
     fontSize: 12,
     color: '#64748b',
-    marginTop: 2,
+    marginTop: 1,
   },
   userStatusCol: {
     alignItems: 'flex-end',
@@ -979,7 +954,7 @@ const styles = StyleSheet.create({
   statusRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginTop: 4,
+    marginTop: 3,
   },
   statusDot: {
     width: 6,
@@ -993,25 +968,72 @@ const styles = StyleSheet.create({
     color: '#16a34a',
     fontWeight: '600',
   },
+  topWorkspace: {
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    gap: 8,
+  },
+  topWorkspaceRow: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    gap: 12,
+  },
+  topPanelHalf: {
+    flex: 1,
+  },
+  operatorCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#e0e7ff',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#c7d2fe',
+  },
+  operatorTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#1e1b4b',
+  },
+  operatorSubtitle: {
+    fontSize: 11,
+    color: '#4338ca',
+    marginTop: 1,
+  },
+  dispatchButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#3730a3',
+    paddingVertical: 7,
+    paddingHorizontal: 11,
+    borderRadius: 6,
+    marginLeft: 8,
+  },
+  dispatchButtonText: {
+    color: '#ffffff',
+    fontSize: 12,
+    fontWeight: '700',
+  },
   activeTripBanner: {
     backgroundColor: '#eff6ff',
     borderWidth: 1.5,
     borderColor: '#93c5fd',
     borderRadius: 8,
-    marginHorizontal: 16,
-    marginTop: 10,
-    padding: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    justifyContent: 'center',
   },
   activeTripHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 4,
+    marginBottom: 2,
   },
   activeTripTitle: {
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '800',
     color: '#1d4ed8',
-    letterSpacing: 0.5,
+    letterSpacing: 0.4,
     flex: 1,
   },
   activeTripBadge: {
@@ -1031,14 +1053,53 @@ const styles = StyleSheet.create({
     color: '#1e3a8a',
   },
   activeTripRoute: {
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: '700',
     color: '#1e293b',
-    marginBottom: 2,
   },
-  activeTripNote: {
+  alertBox: {
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 8,
+    borderWidth: 1,
+    justifyContent: 'center',
+  },
+  alertDelayed: {
+    backgroundColor: '#fee2e2',
+    borderColor: '#ef4444',
+  },
+  alertOk: {
+    backgroundColor: '#ecfdf5',
+    borderColor: '#10b981',
+  },
+  alertRowTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  alertTitle: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#1f2937',
+    flex: 1,
+    marginRight: 8,
+  },
+  alertSub: {
     fontSize: 11,
-    color: '#475569',
+    color: '#4b5563',
+    marginTop: 3,
+  },
+  mapButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#1e3a8a',
+    paddingVertical: 4,
+    paddingHorizontal: 9,
+    borderRadius: 5,
+  },
+  mapButtonText: {
+    color: '#ffffff',
+    fontSize: 11,
+    fontWeight: '700',
   },
   conductorAlertCard: {
     flexDirection: 'row',
@@ -1046,68 +1107,101 @@ const styles = StyleSheet.create({
     backgroundColor: '#fffbeb',
     borderWidth: 1,
     borderColor: '#fde68a',
-    padding: 12,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
     marginHorizontal: 16,
-    marginTop: 10,
+    marginTop: 8,
     borderRadius: 8,
   },
   conductorAlertTitle: {
-    fontSize: 13,
-    fontWeight: '700',
+    fontSize: 12,
+    fontWeight: '600',
     color: '#92400e',
+    flex: 1,
   },
-  conductorAlertSub: {
-    fontSize: 11,
-    color: '#b45309',
-    marginTop: 2,
-  },
-  operatorCard: {
+  cabinToolsBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#e0e7ff',
+    justifyContent: 'space-between',
+    gap: 8,
     marginHorizontal: 16,
-    marginTop: 12,
-    padding: 12,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: '#c7d2fe',
+    marginTop: 8,
   },
-  operatorTitle: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#1e1b4b',
-  },
-  operatorSubtitle: {
-    fontSize: 11,
-    color: '#4338ca',
-    marginTop: 2,
-  },
-  dispatchButton: {
+  reportRoadBtn: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#3730a3',
-    paddingVertical: 7,
-    paddingHorizontal: 12,
-    borderRadius: 6,
-    marginLeft: 8,
+    justifyContent: 'center',
+    backgroundColor: '#fef3c7',
+    borderWidth: 1,
+    borderColor: '#fcd34d',
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 8,
   },
-  dispatchButtonText: {
-    color: '#ffffff',
+  reportRoadBtnText: {
+    color: '#92400e',
     fontSize: 12,
     fontWeight: '700',
   },
+  offlineBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#e0e7ff',
+    borderWidth: 1,
+    borderColor: '#a5b4fc',
+    marginHorizontal: 16,
+    marginTop: 8,
+    paddingVertical: 7,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+  },
+  offlineBannerText: {
+    color: '#1e3a8a',
+    fontSize: 11,
+    fontWeight: '700',
+    flex: 1,
+  },
   topActions: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 8,
     paddingHorizontal: 16,
-    paddingTop: 12,
+    paddingTop: 10,
     paddingBottom: 6,
   },
   headerTitle: {
     fontSize: 14,
     fontWeight: '700',
     color: '#334155',
+  },
+  filterChipsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  filterChip: {
+    paddingVertical: 4,
+    paddingHorizontal: 10,
+    borderRadius: 999,
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+  },
+  filterChipActive: {
+    backgroundColor: '#1e3a8a',
+    borderColor: '#1e3a8a',
+  },
+  filterChipText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#475569',
+  },
+  filterChipTextActive: {
+    color: '#ffffff',
+    fontWeight: '700',
   },
   refreshButton: {
     flexDirection: 'row',
@@ -1123,49 +1217,17 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   listContent: {
-    paddingHorizontal: 16,
+    paddingHorizontal: 12,
     paddingBottom: 24,
   },
-  alertBox: {
-    marginHorizontal: 16,
-    marginBottom: 8,
-    padding: 12,
-    borderRadius: 8,
-    borderWidth: 1,
+  gridRow: {
+    alignItems: 'stretch',
   },
-  alertDelayed: {
-    backgroundColor: '#fee2e2',
-    borderColor: '#ef4444',
+  cardSlot: {
+    padding: 5,
   },
-  alertOk: {
-    backgroundColor: '#ecfdf5',
-    borderColor: '#10b981',
-  },
-  alertTitle: {
-    fontSize: 12,
-    fontWeight: '800',
-    color: '#1f2937',
-    letterSpacing: 0.3,
-  },
-  alertSub: {
-    fontSize: 11,
-    color: '#4b5563',
-    marginVertical: 4,
-  },
-  mapButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    alignSelf: 'flex-start',
-    backgroundColor: '#1e3a8a',
-    paddingVertical: 4,
-    paddingHorizontal: 10,
-    borderRadius: 4,
-    marginTop: 4,
-  },
-  mapButtonText: {
-    color: '#ffffff',
-    fontSize: 11,
-    fontWeight: 'bold',
+  gridCardStretch: {
+    flex: 1,
   },
   emptyContainer: {
     alignItems: 'center',
@@ -1319,9 +1381,6 @@ const styles = StyleSheet.create({
   modeTabActive: {
     backgroundColor: '#ffffff',
     elevation: 1,
-    shadowColor: '#000',
-    shadowOpacity: 0.05,
-    shadowRadius: 2,
   },
   modeTabText: {
     fontSize: 12,
@@ -1415,48 +1474,5 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 12,
-  },
-  cabinToolsBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-    marginHorizontal: 16,
-    marginTop: 10,
-  },
-  reportRoadBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#fef3c7',
-    borderWidth: 1,
-    borderColor: '#fcd34d',
-    paddingVertical: 8,
-    paddingHorizontal: 10,
-    borderRadius: 8,
-  },
-  reportRoadBtnText: {
-    color: '#92400e',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  offlineBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#e0e7ff',
-    borderWidth: 1,
-    borderColor: '#a5b4fc',
-    marginHorizontal: 16,
-    marginTop: 8,
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    borderRadius: 8,
-  },
-  offlineBannerText: {
-    color: '#1e3a8a',
-    fontSize: 11,
-    fontWeight: '700',
-    flex: 1,
   },
 });
