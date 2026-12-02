@@ -12,6 +12,7 @@ import * as Location from 'expo-location';
 import { Ionicons } from '@expo/vector-icons';
 import { useRoutesStore } from '../../src/presentation/stores/routes.store';
 import { formatearKm, formatearMinutos } from '../../src/shared/utils/formatters';
+import { reverseGeocodeLocation } from '../../src/shared/utils/route-geocoder';
 
 interface LiveLocationState {
   latitude: number;
@@ -24,8 +25,10 @@ export default function MapaScreen() {
   const { incidentes, rutaSeleccionada } = useRoutesStore();
   const webViewRef = useRef<any>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const lastGeocodedCoords = useRef<{ lat: number; lon: number } | null>(null);
 
   const [livePos, setLivePos] = useState<LiveLocationState | null>(null);
+  const [driverAddress, setDriverAddress] = useState<string | null>(null);
   const [followDriver, setFollowDriver] = useState<boolean>(false);
   const [gpsStatus, setGpsStatus] = useState<'buscando' | 'activo' | 'denegado'>('buscando');
 
@@ -122,8 +125,20 @@ export default function MapaScreen() {
   }, []);
 
   useEffect(() => {
-    if (livePos) {
-      pushLocationToMap(livePos, followDriver);
+    if (!livePos) return;
+    pushLocationToMap(livePos, followDriver);
+
+    const prev = lastGeocodedCoords.current;
+    const movedEnough =
+      !prev ||
+      Math.abs(prev.lat - livePos.latitude) > 0.0005 ||
+      Math.abs(prev.lon - livePos.longitude) > 0.0005;
+
+    if (movedEnough) {
+      lastGeocodedCoords.current = { lat: livePos.latitude, lon: livePos.longitude };
+      reverseGeocodeLocation(livePos.latitude, livePos.longitude).then((addr) => {
+        if (addr) setDriverAddress(addr);
+      });
     }
   }, [livePos, followDriver]);
 
@@ -462,25 +477,31 @@ export default function MapaScreen() {
 
           window.updateDriverLocation = function(lat, lon, speedKmh, accuracy, follow) {
             const coords = [lat, lon];
-            const popupHtml = '<div class="custom-popup"><strong>Ubicación en Vivo del Conductor</strong><br/>Velocidad: ' + speedKmh + ' km/h<br/>Precisión GPS: ±' + accuracy + ' m</div>';
+            const isApprox = accuracy > 150;
+            const visualRadius = Math.min(Math.max(accuracy, 15), 280);
+            const precisionNote = isApprox
+              ? 'Precisión aproximada por IP en PC (±' + accuracy + ' m)'
+              : 'GPS satelital preciso (±' + accuracy + ' m)';
+            const popupHtml = '<div class="custom-popup"><strong>Ubicación en Vivo del Conductor</strong><br/>Velocidad: ' + speedKmh + ' km/h<br/>' + precisionNote + '</div>';
 
             if (!driverMarker) {
               driverMarker = L.marker(coords, { icon: driverIcon, zIndexOffset: 1000 })
                 .addTo(map)
                 .bindPopup(popupHtml);
               driverAccuracyCircle = L.circle(coords, {
-                radius: Math.max(accuracy, 15),
-                color: '#0ea5e9',
-                fillColor: '#38bdf8',
-                fillOpacity: 0.15,
-                weight: 1
+                radius: visualRadius,
+                color: isApprox ? '#f59e0b' : '#0ea5e9',
+                fillColor: isApprox ? '#fbbf24' : '#38bdf8',
+                fillOpacity: 0.14,
+                weight: 1.5,
+                dashArray: isApprox ? '4, 4' : null
               }).addTo(map);
             } else {
               driverMarker.setLatLng(coords);
               driverMarker.setPopupContent(popupHtml);
               if (driverAccuracyCircle) {
                 driverAccuracyCircle.setLatLng(coords);
-                driverAccuracyCircle.setRadius(Math.max(accuracy, 15));
+                driverAccuracyCircle.setRadius(visualRadius);
               }
             }
 
@@ -532,41 +553,62 @@ export default function MapaScreen() {
         />
       )}
 
-      {/* Botón flotante de seguimiento GPS en vivo */}
-      <TouchableOpacity
-        style={[
-          styles.gpsFloatingBtn,
-          followDriver && styles.gpsFloatingBtnActive,
-          gpsStatus === 'denegado' && styles.gpsFloatingBtnWarn,
-        ]}
-        onPress={() => {
-          const next = !followDriver;
-          setFollowDriver(next);
-          if (livePos) pushLocationToMap(livePos, next);
-        }}
-        activeOpacity={0.85}
-      >
-        <Ionicons
-          name={followDriver ? 'locate' : 'locate-outline'}
-          size={16}
-          color={followDriver ? '#ffffff' : '#0f172a'}
-          style={{ marginRight: 6 }}
-        />
-        <Text
+      {/* Panel flotante GPS + Dirección detectada */}
+      <View style={styles.gpsOverlayStack}>
+        <TouchableOpacity
           style={[
-            styles.gpsFloatingText,
-            followDriver && styles.gpsFloatingTextActive,
+            styles.gpsFloatingBtn,
+            followDriver && styles.gpsFloatingBtnActive,
+            gpsStatus === 'denegado' && styles.gpsFloatingBtnWarn,
           ]}
+          onPress={() => {
+            const next = !followDriver;
+            setFollowDriver(next);
+            if (livePos) pushLocationToMap(livePos, next);
+          }}
+          activeOpacity={0.85}
         >
-          {gpsStatus === 'denegado'
-            ? 'GPS sin permiso'
-            : gpsStatus === 'buscando'
-            ? 'Buscando GPS...'
-            : followDriver
-            ? `Siguiendo GPS (${livePos?.speedKmh ?? 0} km/h)`
-            : `Seguir GPS (${livePos?.speedKmh ?? 0} km/h)`}
-        </Text>
-      </TouchableOpacity>
+          <Ionicons
+            name={followDriver ? 'locate' : 'locate-outline'}
+            size={16}
+            color={followDriver ? '#ffffff' : '#0f172a'}
+            style={{ marginRight: 6 }}
+          />
+          <Text
+            style={[
+              styles.gpsFloatingText,
+              followDriver && styles.gpsFloatingTextActive,
+            ]}
+          >
+            {gpsStatus === 'denegado'
+              ? 'GPS sin permiso'
+              : gpsStatus === 'buscando'
+              ? 'Buscando GPS...'
+              : followDriver
+              ? `Siguiendo GPS (${livePos?.speedKmh ?? 0} km/h)`
+              : `Seguir GPS (${livePos?.speedKmh ?? 0} km/h)`}
+          </Text>
+        </TouchableOpacity>
+
+        {livePos ? (
+          <View style={styles.gpsAddressCard}>
+            <Text style={styles.gpsAddressText} numberOfLines={1}>
+              {driverAddress || `${livePos.latitude.toFixed(5)}, ${livePos.longitude.toFixed(5)}`}
+            </Text>
+            <Text
+              style={[
+                styles.gpsPrecisionText,
+                livePos.accuracyMeters > 150 && styles.gpsPrecisionWarn,
+              ]}
+              numberOfLines={1}
+            >
+              {livePos.accuracyMeters > 150
+                ? `Aproximada por IP en PC (±${livePos.accuracyMeters} m)`
+                : `GPS satelital preciso (±${livePos.accuracyMeters} m)`}
+            </Text>
+          </View>
+        ) : null}
+      </View>
 
       {rutaSeleccionada && (
         <View style={styles.overlayBanner}>
@@ -595,6 +637,15 @@ export default function MapaScreen() {
           <Text style={styles.overlayStatus}>
             Estado: {rutaSeleccionada.estado.toUpperCase()} | Distancia: {formatearKm(rutaSeleccionada.distanciaTotalKm)} | Base: {formatearMinutos(rutaSeleccionada.tiempoEstimadoBaseMin)}
           </Text>
+
+          {rutaSeleccionada.distanciaTotalKm <= 0 ? (
+            <View style={styles.routeWarnBox}>
+              <Ionicons name="warning-outline" size={14} color="#b45309" style={{ marginRight: 5 }} />
+              <Text style={styles.routeWarnText}>
+                Salida y entrada tienen la misma coordenada. Edite la ruta con Cambiar seleccionando ciudad para trazar la vía.
+              </Text>
+            </View>
+          ) : null}
         </View>
       )}
     </View>
@@ -625,10 +676,15 @@ const styles = StyleSheet.create({
     color: '#64748b',
     fontWeight: '500',
   },
-  gpsFloatingBtn: {
+  gpsOverlayStack: {
     position: 'absolute',
     top: 12,
     left: 56,
+    maxWidth: 320,
+    gap: 6,
+  },
+  gpsFloatingBtn: {
+    alignSelf: 'flex-start',
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: 'rgba(255, 255, 255, 0.96)',
@@ -642,6 +698,45 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.12,
     shadowRadius: 4,
+  },
+  gpsAddressCard: {
+    backgroundColor: 'rgba(255, 255, 255, 0.95)',
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    elevation: 3,
+  },
+  gpsAddressText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#0f172a',
+  },
+  gpsPrecisionText: {
+    fontSize: 10,
+    fontWeight: '600',
+    color: '#15803d',
+    marginTop: 1,
+  },
+  gpsPrecisionWarn: {
+    color: '#b45309',
+  },
+  routeWarnBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#fffbeb',
+    borderWidth: 1,
+    borderColor: '#fde68a',
+    borderRadius: 6,
+    padding: 6,
+    marginTop: 6,
+  },
+  routeWarnText: {
+    fontSize: 11,
+    color: '#92400e',
+    fontWeight: '600',
+    flex: 1,
   },
   gpsFloatingBtnActive: {
     backgroundColor: '#0284c7',

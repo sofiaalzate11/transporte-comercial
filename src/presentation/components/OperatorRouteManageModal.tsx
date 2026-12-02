@@ -14,6 +14,7 @@ import { RouteModel } from '../../domain/entities/route.model';
 import { ReassignRoutePayload } from '../../data/datasources/api.datasource';
 import {
   calculateRoadMetrics,
+  COLOMBIA_QUICK_CITIES,
   geocodeLocation,
   PRESET_FIXED_ROUTES,
 } from '../../shared/utils/route-geocoder';
@@ -52,7 +53,9 @@ export const OperatorRouteManageModal: React.FC<Props> = ({
   const [activeTab, setActiveTab] = useState<'reassign' | 'cancel'>(mode);
   const [conductorId, setConductorId] = useState<string>('');
   const [origenNombre, setOrigenNombre] = useState<string>('');
+  const [ciudadOrigen, setCiudadOrigen] = useState<string>('');
   const [destinoNombre, setDestinoNombre] = useState<string>('');
+  const [ciudadDestino, setCiudadDestino] = useState<string>('');
   const [motivo, setMotivo] = useState<string>('');
   const [motivoCancelacion, setMotivoCancelacion] = useState<string>('');
   const [guardando, setGuardando] = useState<boolean>(false);
@@ -63,7 +66,9 @@ export const OperatorRouteManageModal: React.FC<Props> = ({
     if (route) {
       setConductorId(route.usuarioId);
       setOrigenNombre(route.origenNombre);
+      setCiudadOrigen('');
       setDestinoNombre(route.destinoNombre);
+      setCiudadDestino('');
       setMotivo('');
       setMotivoCancelacion('');
       setError(null);
@@ -95,11 +100,14 @@ export const OperatorRouteManageModal: React.FC<Props> = ({
 
       const changedRouteText =
         origenNombre.trim() !== route.origenNombre ||
-        destinoNombre.trim() !== route.destinoNombre;
+        destinoNombre.trim() !== route.destinoNombre ||
+        Boolean(ciudadOrigen.trim()) ||
+        Boolean(ciudadDestino.trim()) ||
+        route.distanciaTotalKm <= 0;
 
       if (changedRouteText) {
-        const origenCoords = await geocodeLocation(origenNombre);
-        const destinoCoords = await geocodeLocation(destinoNombre);
+        const origenCoords = await geocodeLocation(origenNombre, ciudadOrigen);
+        const destinoCoords = await geocodeLocation(destinoNombre, ciudadDestino);
         const metrics = await calculateRoadMetrics(
           origenCoords.lat,
           origenCoords.lon,
@@ -249,23 +257,59 @@ export const OperatorRouteManageModal: React.FC<Props> = ({
                   ))}
                 </View>
 
-                <Text style={styles.label}>Punto de Salida (Origen):</Text>
+                <Text style={styles.label}>Punto de Salida (Dirección o Ciudad):</Text>
                 <TextInput
                   style={styles.input}
                   value={origenNombre}
                   onChangeText={setOrigenNombre}
-                  placeholder="Ciudad o dirección de salida"
+                  placeholder="Ej: Calle 45B # 103A - 70"
                   placeholderTextColor="#94a3b8"
                 />
+                <View style={styles.cityChipRow}>
+                  {COLOMBIA_QUICK_CITIES.slice(0, 6).map((c) => (
+                    <TouchableOpacity
+                      key={`orig-${c}`}
+                      style={[styles.cityChip, ciudadOrigen === c && styles.cityChipActive]}
+                      onPress={() => setCiudadOrigen(ciudadOrigen === c ? '' : c)}
+                    >
+                      <Text
+                        style={[
+                          styles.cityChipText,
+                          ciudadOrigen === c && styles.cityChipTextActive,
+                        ]}
+                      >
+                        {c}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
 
-                <Text style={styles.label}>Punto de Entrada (Destino):</Text>
+                <Text style={styles.label}>Punto de Entrada (Dirección o Ciudad):</Text>
                 <TextInput
                   style={styles.input}
                   value={destinoNombre}
                   onChangeText={setDestinoNombre}
-                  placeholder="Ciudad o dirección de entrada"
+                  placeholder="Ej: Calle 183 # 17 - 32"
                   placeholderTextColor="#94a3b8"
                 />
+                <View style={styles.cityChipRow}>
+                  {COLOMBIA_QUICK_CITIES.slice(0, 6).map((c) => (
+                    <TouchableOpacity
+                      key={`dest-${c}`}
+                      style={[styles.cityChip, ciudadDestino === c && styles.cityChipActive]}
+                      onPress={() => setCiudadDestino(ciudadDestino === c ? '' : c)}
+                    >
+                      <Text
+                        style={[
+                          styles.cityChipText,
+                          ciudadDestino === c && styles.cityChipTextActive,
+                        ]}
+                      >
+                        {c}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
 
                 <Text style={styles.label}>Motivo del cambio (auditoría):</Text>
                 <TextInput
@@ -475,6 +519,33 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
     color: '#3730a3',
+  },
+  cityChipRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 5,
+    marginTop: 5,
+  },
+  cityChip: {
+    paddingVertical: 3,
+    paddingHorizontal: 7,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    backgroundColor: '#ffffff',
+  },
+  cityChipActive: {
+    borderColor: '#1e3a8a',
+    backgroundColor: '#1e3a8a',
+  },
+  cityChipText: {
+    fontSize: 10.5,
+    fontWeight: '600',
+    color: '#475569',
+  },
+  cityChipTextActive: {
+    color: '#ffffff',
+    fontWeight: '700',
   },
   input: {
     borderWidth: 1,

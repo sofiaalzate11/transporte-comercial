@@ -40,6 +40,7 @@ import { offlineSyncManager } from '../../src/data/services/offline-sync.manager
 import { getCurrentGpsCoordinates } from '../../src/data/services/telemetry-sync.service';
 import {
   calculateRoadMetrics,
+  COLOMBIA_QUICK_CITIES,
   geocodeLocation,
   PRESET_FIXED_ROUTES,
   PresetFixedRoute,
@@ -103,7 +104,9 @@ export default function RutasScreen() {
 
   const [tipoDespacho, setTipoDespacho] = useState<'preset' | 'personalizado'>('preset');
   const [origenInput, setOrigenInput] = useState('');
+  const [ciudadOrigenInput, setCiudadOrigenInput] = useState('');
   const [destinoInput, setDestinoInput] = useState('');
+  const [ciudadDestinoInput, setCiudadDestinoInput] = useState('');
   const [manifiestoInput, setManifiestoInput] = useState('');
   const [errorDespacho, setErrorDespacho] = useState<string | null>(null);
 
@@ -215,8 +218,8 @@ export default function RutasScreen() {
     setErrorDespacho(null);
     setCreando(true);
     try {
-      const origenCoords = await geocodeLocation(origenInput);
-      const destinoCoords = await geocodeLocation(destinoInput);
+      const origenCoords = await geocodeLocation(origenInput, ciudadOrigenInput);
+      const destinoCoords = await geocodeLocation(destinoInput, ciudadDestinoInput);
       const metrics = await calculateRoadMetrics(
         origenCoords.lat,
         origenCoords.lon,
@@ -249,7 +252,9 @@ export default function RutasScreen() {
       }
 
       setOrigenInput('');
+      setCiudadOrigenInput('');
       setDestinoInput('');
+      setCiudadDestinoInput('');
       setManifiestoInput('');
       setModalVisible(false);
       showToast('success', `Orden ${codigo} creada y asignada al conductor.`, 'Despacho creado');
@@ -773,20 +778,56 @@ export default function RutasScreen() {
                   <Text style={styles.inputLabel}>Punto de Salida (Dirección o Ciudad Origen):</Text>
                   <TextInput
                     style={styles.textInput}
-                    placeholder="Ej: Bogotá (Zona Franca Fontibón) o Tunja"
+                    placeholder="Ej: Calle 45B # 103A - 70"
                     placeholderTextColor="#94a3b8"
                     value={origenInput}
                     onChangeText={setOrigenInput}
                   />
+                  <View style={styles.cityChipRow}>
+                    {COLOMBIA_QUICK_CITIES.slice(0, 6).map((c) => (
+                      <TouchableOpacity
+                        key={`d-orig-${c}`}
+                        style={[styles.cityChip, ciudadOrigenInput === c && styles.cityChipActive]}
+                        onPress={() => setCiudadOrigenInput(ciudadOrigenInput === c ? '' : c)}
+                      >
+                        <Text
+                          style={[
+                            styles.cityChipText,
+                            ciudadOrigenInput === c && styles.cityChipTextActive,
+                          ]}
+                        >
+                          {c}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
 
                   <Text style={styles.inputLabel}>Punto de Entrada (Dirección o Ciudad Destino):</Text>
                   <TextInput
                     style={styles.textInput}
-                    placeholder="Ej: Cartagena (Sociedad Portuaria) o Neiva"
+                    placeholder="Ej: Calle 183 # 17 - 32"
                     placeholderTextColor="#94a3b8"
                     value={destinoInput}
                     onChangeText={setDestinoInput}
                   />
+                  <View style={styles.cityChipRow}>
+                    {COLOMBIA_QUICK_CITIES.slice(0, 6).map((c) => (
+                      <TouchableOpacity
+                        key={`d-dest-${c}`}
+                        style={[styles.cityChip, ciudadDestinoInput === c && styles.cityChipActive]}
+                        onPress={() => setCiudadDestinoInput(ciudadDestinoInput === c ? '' : c)}
+                      >
+                        <Text
+                          style={[
+                            styles.cityChipText,
+                            ciudadDestinoInput === c && styles.cityChipTextActive,
+                          ]}
+                        >
+                          {c}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
 
                   <Text style={styles.inputLabel}>Código de Manifiesto / Remesa (Opcional):</Text>
                   <TextInput
@@ -1474,5 +1515,33 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 12,
+  },
+  cityChipRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 5,
+    marginTop: 5,
+    marginBottom: 4,
+  },
+  cityChip: {
+    paddingVertical: 3,
+    paddingHorizontal: 8,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    backgroundColor: '#ffffff',
+  },
+  cityChipActive: {
+    borderColor: '#1e3a8a',
+    backgroundColor: '#1e3a8a',
+  },
+  cityChipText: {
+    fontSize: 10.5,
+    fontWeight: '600',
+    color: '#475569',
+  },
+  cityChipTextActive: {
+    color: '#ffffff',
+    fontWeight: '700',
   },
 });
