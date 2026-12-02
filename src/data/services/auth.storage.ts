@@ -1,4 +1,5 @@
 import axios from 'axios';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getSecureItem, setSecureItem, deleteSecureItem } from './secure-storage.adapter';
 import { AuthUser, RegistroDatos, Resultado, StoredSession } from '../../domain/entities/auth.model';
 import { API_BASE_URL } from '../config/api.config';
@@ -100,4 +101,14 @@ export async function obtenerSesion(): Promise<StoredSession | null> {
 
 export async function borrarSesion(): Promise<void> {
   await Promise.all([SESION_KEY, TOKEN_KEY, USER_KEY].map((key) => deleteSecureItem(key)));
+  try {
+    await AsyncStorage.multiRemove([
+      '@web_routes',
+      '@web_incidents',
+      '@offline_sync_queue',
+      '@active_telemetry_route_id',
+    ]);
+  } catch {
+    // Limpieza silenciosa si el almacenamiento temporal no está disponible
+  }
 }

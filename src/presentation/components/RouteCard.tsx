@@ -2,12 +2,20 @@ import React from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { RouteModel } from '../../domain/entities/route.model';
+import {
+  formatearHoraColombia,
+  formatearKm,
+  formatearMinutos,
+} from '../../shared/utils/formatters';
 
 interface Props {
   route: RouteModel;
   onPress: (route: RouteModel) => void;
   isSelected?: boolean;
   onUpdateStatus?: (routeId: string, nuevoEstado: string) => Promise<void>;
+  onRequestPreInspection?: (route: RouteModel) => void;
+  onRequestSuspend?: (route: RouteModel) => void;
+  onRequestPod?: (route: RouteModel) => void;
   currentUserId?: string;
   userRole?: string;
   tieneViajeActivo?: boolean;
@@ -18,6 +26,9 @@ export const RouteCard: React.FC<Props> = ({
   onPress,
   isSelected,
   onUpdateStatus,
+  onRequestPreInspection,
+  onRequestSuspend,
+  onRequestPod,
   currentUserId,
   userRole,
   tieneViajeActivo,
@@ -173,20 +184,16 @@ export const RouteCard: React.FC<Props> = ({
       <View style={styles.metricsRow}>
         <View style={styles.metricItem}>
           <Ionicons name="speedometer-outline" size={13} color="#64748b" style={{ marginRight: 3 }} />
-          <Text style={styles.metricText}>{route.distanciaTotalKm} km</Text>
+          <Text style={styles.metricText}>{formatearKm(route.distanciaTotalKm)}</Text>
         </View>
         <View style={styles.metricItem}>
           <Ionicons name="hourglass-outline" size={13} color="#64748b" style={{ marginRight: 3 }} />
-          <Text style={styles.metricText}>{route.tiempoEstimadoBaseMin} min</Text>
+          <Text style={styles.metricText}>{formatearMinutos(route.tiempoEstimadoBaseMin)}</Text>
         </View>
         <View style={styles.metricItem}>
           <Ionicons name="alarm-outline" size={13} color="#64748b" style={{ marginRight: 3 }} />
           <Text style={styles.metricText}>
-            ETA:{' '}
-            {new Date(route.etaPactado).toLocaleTimeString([], {
-              hour: '2-digit',
-              minute: '2-digit',
-            })}
+            ETA: {formatearHoraColombia(route.etaPactado)}
           </Text>
         </View>
       </View>
@@ -217,7 +224,11 @@ export const RouteCard: React.FC<Props> = ({
                 ) : (
                   <TouchableOpacity
                     style={[styles.btnAction, styles.btnAccept]}
-                    onPress={() => handleStatusChange('en_ruta')}
+                    onPress={() =>
+                      onRequestPreInspection
+                        ? onRequestPreInspection(route)
+                        : handleStatusChange('en_ruta')
+                    }
                   >
                     <Ionicons name="paper-plane" size={14} color="#ffffff" style={{ marginRight: 4 }} />
                     <Text style={styles.btnActionText}>Aceptar e Iniciar Viaje</Text>
@@ -229,7 +240,11 @@ export const RouteCard: React.FC<Props> = ({
                 <View style={styles.btnGroup}>
                   <TouchableOpacity
                     style={[styles.btnAction, styles.btnSuspend]}
-                    onPress={() => handleStatusChange('en_suspension')}
+                    onPress={() =>
+                      onRequestSuspend
+                        ? onRequestSuspend(route)
+                        : handleStatusChange('en_suspension')
+                    }
                   >
                     <Ionicons name="pause" size={14} color="#ffffff" style={{ marginRight: 4 }} />
                     <Text style={styles.btnActionText}>Poner en Suspensión</Text>
@@ -237,7 +252,11 @@ export const RouteCard: React.FC<Props> = ({
 
                   <TouchableOpacity
                     style={[styles.btnAction, styles.btnComplete]}
-                    onPress={() => handleStatusChange('completada')}
+                    onPress={() =>
+                      onRequestPod
+                        ? onRequestPod(route)
+                        : handleStatusChange('completada')
+                    }
                   >
                     <Ionicons name="checkmark-done" size={14} color="#ffffff" style={{ marginRight: 4 }} />
                     <Text style={styles.btnActionText}>Finalizar Entrega</Text>
@@ -257,7 +276,11 @@ export const RouteCard: React.FC<Props> = ({
 
                   <TouchableOpacity
                     style={[styles.btnAction, styles.btnComplete]}
-                    onPress={() => handleStatusChange('completada')}
+                    onPress={() =>
+                      onRequestPod
+                        ? onRequestPod(route)
+                        : handleStatusChange('completada')
+                    }
                   >
                     <Ionicons name="checkmark-done" size={14} color="#ffffff" style={{ marginRight: 4 }} />
                     <Text style={styles.btnActionText}>Finalizar Entrega</Text>

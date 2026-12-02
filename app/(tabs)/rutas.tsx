@@ -16,6 +16,14 @@ import { useAuth } from '../../src/presentation/context/AuthContext';
 import { useRoutesStore } from '../../src/presentation/stores/routes.store';
 import { RouteCard } from '../../src/presentation/components/RouteCard';
 import { RouteModel } from '../../src/domain/entities/route.model';
+import { SuspensionModal } from '../../src/presentation/components/SuspensionModal';
+import { SignaturePadModal, SignaturePodResult } from '../../src/presentation/components/SignaturePadModal';
+import { PreInspectionModal } from '../../src/presentation/components/PreInspectionModal';
+import { ReportIncidentModal } from '../../src/presentation/components/ReportIncidentModal';
+import { EmergencyButton } from '../../src/presentation/components/EmergencyButton';
+import { PreInspectionPayload } from '../../src/data/datasources/api.datasource';
+import { offlineSyncManager } from '../../src/data/services/offline-sync.manager';
+import { getCurrentGpsCoordinates } from '../../src/data/services/telemetry-sync.service';
 import { useRouter } from 'expo-router';
 
 const LOGISTIC_NODES: Record<string, { lat: number; lon: number }> = {
@@ -160,6 +168,7 @@ export default function RutasScreen() {
     rutas,
     conductores,
     cargando,
+    pendientesOffline,
     cargarDatos,
     cargarConductores,
     seleccionarRuta,
@@ -167,6 +176,11 @@ export default function RutasScreen() {
     evaluacionRetraso,
     crearRuta,
     actualizarEstadoRuta,
+    suspenderRuta,
+    registrarPreInspeccion,
+    registrarPodEntrega,
+    reportarIncidenteVial,
+    sincronizarOffline,
   } = useRoutesStore();
   const router = useRouter();
 
@@ -174,6 +188,10 @@ export default function RutasScreen() {
   const [modalVisible, setModalVisible] = useState(false);
   const [creando, setCreando] = useState(false);
   const [conductorSeleccionadoId, setConductorSeleccionadoId] = useState<string>('');
+  const [rutaPreInspeccion, setRutaPreInspeccion] = useState<RouteModel | null>(null);
+  const [rutaSuspension, setRutaSuspension] = useState<RouteModel | null>(null);
+  const [rutaPod, setRutaPod] = useState<RouteModel | null>(null);
+  const [reportIncidentVisible, setReportIncidentVisible] = useState(false);
 
   // Pestaña del modal: 'preset' o 'personalizado'
   const [tipoDespacho, setTipoDespacho] = useState<'preset' | 'personalizado'>('preset');
@@ -185,6 +203,10 @@ export default function RutasScreen() {
   useEffect(() => {
     cargarDatos();
     cargarConductores();
+    offlineSyncManager.startAutoSync(30000);
+    return () => {
+      offlineSyncManager.stopAutoSync();
+    };
   }, []);
 
   useEffect(() => {
@@ -304,6 +326,40 @@ export default function RutasScreen() {
     await actualizarEstadoRuta(routeId, nuevoEstado);
   };
 
+  const handleConfirmPreInspection = async (payload: PreInspectionPayload) => {
+    if (!rutaPreInspeccion) return;
+    const res = await registrarPreInspeccion(rutaPreInspeccion.id, payload);
+    if (!res.ok) {
+      throw new Error(res.error || 'No se pudo validar la inspección pre-operacional.');
+    }
+    await actualizarEstadoRuta(rutaPreInspeccion.id, 'en_ruta', 'Inspección pre-operacional aprobada');
+  };
+
+  const handleConfirmSuspension = async (motivo: string, observaciones?: string) => {
+    if (!rutaSuspension) return;
+    const coords = await getCurrentGpsCoordinates(rutaSuspension.origenLat, rutaSuspension.origenLon);
+    await suspenderRuta(rutaSuspension.id, {
+      motivo,
+      observaciones,
+      latitud: coords.latitude,
+      longitud: coords.longitude,
+    });
+  };
+
+  const handleConfirmPod = async (data: SignaturePodResult) => {
+    if (!rutaPod) return;
+    const coords = await getCurrentGpsCoordinates(rutaPod.destinoLat, rutaPod.destinoLon);
+    const res = await registrarPodEntrega(rutaPod.id, {
+      ...data,
+      fechaHoraEntrega: new Date().toISOString(),
+      latitudEntrega: coords.latitude,
+      longitudEntrega: coords.longitude,
+    });
+    if (!res.ok) {
+      throw new Error(res.error || 'No se pudo registrar la Prueba de Entrega Digital.');
+    }
+  };
+
   return (
     <View style={styles.container}>
       {/* Tarjeta de Perfil, Rol y Estado del Usuario */}
@@ -407,6 +463,40 @@ export default function RutasScreen() {
         </View>
       )}
 
+      {/* Barra de Herramientas en Cabina (Conductor) y Sincronización Offline */}
+      {esConductor && (
+        <View style={styles.cabinToolsBar}>
+          <TouchableOpacity
+            style={styles.reportRoadBtn}
+            onPress={() => setReportIncidentVisible(true)}
+            activeOpacity={0.8}
+          >
+            <Ionicons name="alert-circle-outline" size={16} color="#92400e" style={{ marginRight: 6 }} />
+            <Text style={styles.reportRoadBtnText}>Reportar Novedad Vial</Text>
+          </TouchableOpacity>
+
+          <EmergencyButton
+            defaultLat={viajeActivoConductor?.origenLat || rutaSeleccionada?.origenLat}
+            defaultLon={viajeActivoConductor?.origenLon || rutaSeleccionada?.origenLon}
+            driverName={usuario?.nombre}
+            onTriggerSos={reportarIncidenteVial}
+          />
+        </View>
+      )}
+
+      {pendientesOffline > 0 && (
+        <TouchableOpacity
+          style={styles.offlineBanner}
+          onPress={() => sincronizarOffline()}
+          activeOpacity={0.8}
+        >
+          <Ionicons name="cloud-upload-outline" size={16} color="#1e3a8a" style={{ marginRight: 6 }} />
+          <Text style={styles.offlineBannerText}>
+            {pendientesOffline} evento(s) pendiente(s) por sincronizar. Pulse para enviar ahora.
+          </Text>
+        </TouchableOpacity>
+      )}
+
       {/* Panel Exclusivo para el Rol Operador */}
       {esOperador && (
         <View style={styles.operatorCard}>
@@ -494,6 +584,9 @@ export default function RutasScreen() {
             isSelected={rutaSeleccionada?.id === item.id}
             onPress={handleSelectRoute}
             onUpdateStatus={handleUpdateStatus}
+            onRequestPreInspection={esConductor ? (r) => setRutaPreInspeccion(r) : undefined}
+            onRequestSuspend={(r) => setRutaSuspension(r)}
+            onRequestPod={(r) => setRutaPod(r)}
             currentUserId={usuario?.id}
             userRole={rolActual}
             tieneViajeActivo={tieneViajeActivo}
@@ -724,6 +817,47 @@ export default function RutasScreen() {
           </View>
         </View>
       </Modal>
+
+      {/* Modales de Cabina del Conductor: Pre-Inspección, Suspensión Justificada, Firma POD y Novedad Vial */}
+      <PreInspectionModal
+        visible={Boolean(rutaPreInspeccion)}
+        routeLabel={
+          rutaPreInspeccion
+            ? `${rutaPreInspeccion.origenNombre} → ${rutaPreInspeccion.destinoNombre}`
+            : undefined
+        }
+        driverName={usuario?.nombre}
+        onClose={() => setRutaPreInspeccion(null)}
+        onConfirm={handleConfirmPreInspection}
+      />
+
+      <SuspensionModal
+        visible={Boolean(rutaSuspension)}
+        routeLabel={
+          rutaSuspension
+            ? `${rutaSuspension.origenNombre} → ${rutaSuspension.destinoNombre}`
+            : undefined
+        }
+        onClose={() => setRutaSuspension(null)}
+        onConfirm={handleConfirmSuspension}
+      />
+
+      <SignaturePadModal
+        visible={Boolean(rutaPod)}
+        routeLabel={
+          rutaPod ? `${rutaPod.origenNombre} → ${rutaPod.destinoNombre}` : undefined
+        }
+        onClose={() => setRutaPod(null)}
+        onConfirm={handleConfirmPod}
+      />
+
+      <ReportIncidentModal
+        visible={reportIncidentVisible}
+        defaultLat={viajeActivoConductor?.origenLat || rutaSeleccionada?.origenLat}
+        defaultLon={viajeActivoConductor?.origenLon || rutaSeleccionada?.origenLon}
+        onClose={() => setReportIncidentVisible(false)}
+        onSubmit={reportarIncidenteVial}
+      />
     </View>
   );
 }
@@ -1232,5 +1366,48 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 12,
+  },
+  cabinToolsBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginHorizontal: 16,
+    marginTop: 10,
+  },
+  reportRoadBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#fef3c7',
+    borderWidth: 1,
+    borderColor: '#fcd34d',
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+  },
+  reportRoadBtnText: {
+    color: '#92400e',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  offlineBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#e0e7ff',
+    borderWidth: 1,
+    borderColor: '#a5b4fc',
+    marginHorizontal: 16,
+    marginTop: 8,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+  },
+  offlineBannerText: {
+    color: '#1e3a8a',
+    fontSize: 11,
+    fontWeight: '700',
+    flex: 1,
   },
 });
