@@ -30,31 +30,68 @@ export default function MapaScreen() {
   const [livePos, setLivePos] = useState<LiveLocationState | null>(null);
   const [driverAddress, setDriverAddress] = useState<string | null>(null);
   const [followDriver, setFollowDriver] = useState<boolean>(false);
+  const [simMode, setSimMode] = useState<boolean>(false);
+  const [simPlaying, setSimPlaying] = useState<boolean>(false);
   const [gpsStatus, setGpsStatus] = useState<'buscando' | 'activo' | 'denegado'>('buscando');
+  const simModeRef = useRef<boolean>(false);
+
+  const sendMapMessage = (payload: Record<string, any>) => {
+    if (Platform.OS === 'web') {
+      try {
+        iframeRef.current?.contentWindow?.postMessage(payload, '*');
+      } catch {
+        // Iframe en inicialización
+      }
+      return;
+    }
+
+    const serialized = JSON.stringify(payload);
+    webViewRef.current?.injectJavaScript(
+      `window.dispatchEvent(new MessageEvent('message', { data: ${serialized} })); true;`,
+    );
+  };
 
   // Enviar actualización de posición al mapa Leaflet sin recargar el HTML
   const pushLocationToMap = (pos: LiveLocationState, shouldFollow: boolean) => {
-    const payload = {
+    sendMapMessage({
       type: 'DRIVER_LOCATION_UPDATE',
       lat: pos.latitude,
       lon: pos.longitude,
       speedKmh: pos.speedKmh,
       accuracy: pos.accuracyMeters,
       follow: shouldFollow,
-    };
-
-    if (Platform.OS === 'web') {
-      try {
-        iframeRef.current?.contentWindow?.postMessage(payload, '*');
-      } catch {
-        // El iframe aún está inicializando
-      }
-      return;
-    }
-
-    const script = `if (window.updateDriverLocation) { window.updateDriverLocation(${pos.latitude}, ${pos.longitude}, ${pos.speedKmh}, ${pos.accuracyMeters}, ${shouldFollow}); } true;`;
-    webViewRef.current?.injectJavaScript(script);
+    });
   };
+
+  useEffect(() => {
+    simModeRef.current = simMode;
+    sendMapMessage({ type: 'SET_SIM_MODE', enabled: simMode });
+    if (!simMode) {
+      setSimPlaying(false);
+      sendMapMessage({ type: 'SET_ROUTE_PLAYBACK', playing: false });
+    }
+  }, [simMode]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+    const handleMessage = (event: MessageEvent) => {
+      const data = event.data;
+      if (data && data.type === 'MAP_SIM_LOCATION') {
+        setGpsStatus('activo');
+        setLivePos({
+          latitude: Number(data.lat),
+          longitude: Number(data.lon),
+          speedKmh: Number(data.speedKmh ?? 58),
+          accuracyMeters: 5,
+        });
+      }
+      if (data && data.type === 'ROUTE_PLAYBACK_ENDED') {
+        setSimPlaying(false);
+      }
+    };
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -65,7 +102,7 @@ export default function MapaScreen() {
       if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.geolocation) {
         webWatchId = navigator.geolocation.watchPosition(
           (position) => {
-            if (!active) return;
+            if (!active || simModeRef.current) return;
             const nextPos: LiveLocationState = {
               latitude: position.coords.latitude,
               longitude: position.coords.longitude,
@@ -97,7 +134,7 @@ export default function MapaScreen() {
             distanceInterval: 10,
           },
           (location) => {
-            if (!active) return;
+            if (!active || simModeRef.current) return;
             const nextPos: LiveLocationState = {
               latitude: location.coords.latitude,
               longitude: location.coords.longitude,
@@ -427,6 +464,7 @@ export default function MapaScreen() {
               .then(function(res) { return res.json(); })
               .then(function(data) {
                 if (data.routes && data.routes.length > 0 && data.routes[0].geometry) {
+                  window.__osrmCoords = (data.routes[0].geometry.coordinates || []).map(function(c) { return [c[1], c[0]]; });
                   const roadLayer = L.geoJSON(data.routes[0].geometry, {
                     style: {
                       color: lineColor,
@@ -441,6 +479,7 @@ export default function MapaScreen() {
                 }
               })
               .catch(function() {
+                window.__osrmCoords = [origen, destino];
                 const fallbackLine = L.polyline([origen, destino], {
                   color: lineColor,
                   weight: 5,
@@ -510,10 +549,66 @@ export default function MapaScreen() {
             }
           };
 
+          window.__simMode = false;
+          window.__playbackTimer = null;
+          window.__playbackIdx = 0;
+
+          function notifyParent(msg) {
+            try {
+              if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
+                window.ReactNativeWebView.postMessage(JSON.stringify(msg));
+              } else if (window.parent && window.parent !== window) {
+                window.parent.postMessage(msg, '*');
+              }
+            } catch (e) {}
+          }
+
+          map.on('click', function(e) {
+            if (!window.__simMode) return;
+            const lat = e.latlng.lat;
+            const lon = e.latlng.lng;
+            window.updateDriverLocation(lat, lon, 54, 5, false);
+            notifyParent({ type: 'MAP_SIM_LOCATION', lat: lat, lon: lon, speedKmh: 54 });
+          });
+
+          function stopPlayback() {
+            if (window.__playbackTimer) {
+              clearInterval(window.__playbackTimer);
+              window.__playbackTimer = null;
+            }
+          }
+
+          function startPlayback() {
+            stopPlayback();
+            const pts = window.__osrmCoords || [];
+            if (pts.length < 2) return;
+            const step = Math.max(1, Math.floor(pts.length / 45));
+            window.__playbackIdx = 0;
+            window.__playbackTimer = setInterval(function() {
+              if (window.__playbackIdx >= pts.length) {
+                stopPlayback();
+                notifyParent({ type: 'ROUTE_PLAYBACK_ENDED' });
+                return;
+              }
+              const pt = pts[window.__playbackIdx];
+              window.updateDriverLocation(pt[0], pt[1], 62, 5, true);
+              notifyParent({ type: 'MAP_SIM_LOCATION', lat: pt[0], lon: pt[1], speedKmh: 62 });
+              window.__playbackIdx += step;
+            }, 800);
+          }
+
           window.addEventListener('message', function(event) {
             const data = event.data;
-            if (data && data.type === 'DRIVER_LOCATION_UPDATE') {
+            if (!data) return;
+            if (data.type === 'DRIVER_LOCATION_UPDATE') {
               window.updateDriverLocation(data.lat, data.lon, data.speedKmh, data.accuracy, data.follow);
+            } else if (data.type === 'SET_SIM_MODE') {
+              window.__simMode = Boolean(data.enabled);
+              document.getElementById('map').style.cursor = window.__simMode ? 'crosshair' : '';
+              if (!window.__simMode) stopPlayback();
+            } else if (data.type === 'SET_ROUTE_PLAYBACK') {
+              if (data.playing) startPlayback();
+              else stopPlayback();
             }
           });
         </script>
@@ -530,6 +625,7 @@ export default function MapaScreen() {
           title="OpenStreetMap"
           srcDoc={htmlContent}
           onLoad={() => {
+            sendMapMessage({ type: 'SET_SIM_MODE', enabled: simMode });
             if (livePos) pushLocationToMap(livePos, followDriver);
           }}
           style={{ width: '100%', height: '100%', border: 'none' }}
@@ -541,7 +637,24 @@ export default function MapaScreen() {
           source={{ html: htmlContent }}
           style={styles.map}
           startInLoadingState={true}
+          onMessage={(event) => {
+            try {
+              const data = JSON.parse(event.nativeEvent.data);
+              if (data?.type === 'MAP_SIM_LOCATION') {
+                setGpsStatus('activo');
+                setLivePos({
+                  latitude: Number(data.lat),
+                  longitude: Number(data.lon),
+                  speedKmh: Number(data.speedKmh ?? 58),
+                  accuracyMeters: 5,
+                });
+              } else if (data?.type === 'ROUTE_PLAYBACK_ENDED') {
+                setSimPlaying(false);
+              }
+            } catch {}
+          }}
           onLoadEnd={() => {
+            sendMapMessage({ type: 'SET_SIM_MODE', enabled: simMode });
             if (livePos) pushLocationToMap(livePos, followDriver);
           }}
           renderLoading={() => (
@@ -553,42 +666,91 @@ export default function MapaScreen() {
         />
       )}
 
-      {/* Panel flotante GPS + Dirección detectada */}
+      {/* Panel flotante GPS + Simulador PC + Dirección detectada */}
       <View style={styles.gpsOverlayStack}>
-        <TouchableOpacity
-          style={[
-            styles.gpsFloatingBtn,
-            followDriver && styles.gpsFloatingBtnActive,
-            gpsStatus === 'denegado' && styles.gpsFloatingBtnWarn,
-          ]}
-          onPress={() => {
-            const next = !followDriver;
-            setFollowDriver(next);
-            if (livePos) pushLocationToMap(livePos, next);
-          }}
-          activeOpacity={0.85}
-        >
-          <Ionicons
-            name={followDriver ? 'locate' : 'locate-outline'}
-            size={16}
-            color={followDriver ? '#ffffff' : '#0f172a'}
-            style={{ marginRight: 6 }}
-          />
-          <Text
+        <View style={styles.gpsButtonsRow}>
+          <TouchableOpacity
             style={[
-              styles.gpsFloatingText,
-              followDriver && styles.gpsFloatingTextActive,
+              styles.gpsFloatingBtn,
+              followDriver && styles.gpsFloatingBtnActive,
+              gpsStatus === 'denegado' && !simMode && styles.gpsFloatingBtnWarn,
             ]}
+            onPress={() => {
+              const next = !followDriver;
+              setFollowDriver(next);
+              if (livePos) pushLocationToMap(livePos, next);
+            }}
+            activeOpacity={0.85}
           >
-            {gpsStatus === 'denegado'
-              ? 'GPS sin permiso'
-              : gpsStatus === 'buscando'
-              ? 'Buscando GPS...'
-              : followDriver
-              ? `Siguiendo GPS (${livePos?.speedKmh ?? 0} km/h)`
-              : `Seguir GPS (${livePos?.speedKmh ?? 0} km/h)`}
-          </Text>
-        </TouchableOpacity>
+            <Ionicons
+              name={followDriver ? 'locate' : 'locate-outline'}
+              size={15}
+              color={followDriver ? '#ffffff' : '#0f172a'}
+              style={{ marginRight: 5 }}
+            />
+            <Text
+              style={[
+                styles.gpsFloatingText,
+                followDriver && styles.gpsFloatingTextActive,
+              ]}
+            >
+              {gpsStatus === 'denegado' && !simMode
+                ? 'GPS sin permiso'
+                : gpsStatus === 'buscando' && !simMode
+                ? 'Buscando GPS...'
+                : followDriver
+                ? `Siguiendo (${livePos?.speedKmh ?? 0} km/h)`
+                : `Seguir GPS (${livePos?.speedKmh ?? 0} km/h)`}
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.gpsFloatingBtn, simMode && styles.simBtnActive]}
+            onPress={() => setSimMode((prev) => !prev)}
+            activeOpacity={0.85}
+          >
+            <Ionicons
+              name={simMode ? 'pin' : 'pin-outline'}
+              size={15}
+              color={simMode ? '#ffffff' : '#0f172a'}
+              style={{ marginRight: 5 }}
+            />
+            <Text style={[styles.gpsFloatingText, simMode && styles.gpsFloatingTextActive]}>
+              {simMode ? 'Simulación ON' : 'Simular GPS'}
+            </Text>
+          </TouchableOpacity>
+
+          {simMode && rutaSeleccionada && rutaSeleccionada.distanciaTotalKm > 0 ? (
+            <TouchableOpacity
+              style={[styles.gpsFloatingBtn, simPlaying && styles.playBtnActive]}
+              onPress={() => {
+                const next = !simPlaying;
+                setSimPlaying(next);
+                sendMapMessage({ type: 'SET_ROUTE_PLAYBACK', playing: next });
+              }}
+              activeOpacity={0.85}
+            >
+              <Ionicons
+                name={simPlaying ? 'stop-circle-outline' : 'play-circle-outline'}
+                size={15}
+                color={simPlaying ? '#ffffff' : '#0f172a'}
+                style={{ marginRight: 5 }}
+              />
+              <Text style={[styles.gpsFloatingText, simPlaying && styles.gpsFloatingTextActive]}>
+                {simPlaying ? 'Detener' : 'Recorrer Vía'}
+              </Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
+
+        {simMode ? (
+          <View style={styles.simHintBanner}>
+            <Ionicons name="hand-left-outline" size={13} color="#4338ca" style={{ marginRight: 5 }} />
+            <Text style={styles.simHintText}>
+              Haz clic en cualquier punto del mapa para mover al conductor.
+            </Text>
+          </View>
+        ) : null}
 
         {livePos ? (
           <View style={styles.gpsAddressCard}>
@@ -598,11 +760,13 @@ export default function MapaScreen() {
             <Text
               style={[
                 styles.gpsPrecisionText,
-                livePos.accuracyMeters > 150 && styles.gpsPrecisionWarn,
+                !simMode && livePos.accuracyMeters > 150 && styles.gpsPrecisionWarn,
               ]}
               numberOfLines={1}
             >
-              {livePos.accuracyMeters > 150
+              {simMode
+                ? `Posición simulada en PC (±5 m)`
+                : livePos.accuracyMeters > 150
                 ? `Aproximada por IP en PC (±${livePos.accuracyMeters} m)`
                 : `GPS satelital preciso (±${livePos.accuracyMeters} m)`}
             </Text>
@@ -680,8 +844,37 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: 12,
     left: 56,
-    maxWidth: 320,
+    maxWidth: 460,
     gap: 6,
+  },
+  gpsButtonsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  simBtnActive: {
+    backgroundColor: '#4338ca',
+    borderColor: '#3730a3',
+  },
+  playBtnActive: {
+    backgroundColor: '#16a34a',
+    borderColor: '#15803d',
+  },
+  simHintBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(238, 242, 255, 0.96)',
+    borderWidth: 1,
+    borderColor: '#c7d2fe',
+    paddingVertical: 5,
+    paddingHorizontal: 9,
+    borderRadius: 8,
+  },
+  simHintText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#3730a3',
+    flex: 1,
   },
   gpsFloatingBtn: {
     alignSelf: 'flex-start',
