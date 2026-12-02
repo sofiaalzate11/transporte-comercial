@@ -1,10 +1,22 @@
+import axios from 'axios';
 import { IRouteRepository } from '../../domain/repositories/route.repository.interface';
 import { RouteModel } from '../../domain/entities/route.model';
 import { IncidentModel } from '../../domain/entities/incident.model';
 import { SQLiteDataSource } from '../datasources/sqlite.datasource';
-import { ApiDataSource } from '../datasources/api.datasource';
+import {
+  ApiDataSource,
+  PodPayload,
+  PreInspectionPayload,
+  ReportIncidentPayload,
+  SuspendRoutePayload,
+} from '../datasources/api.datasource';
 import { IDelayEvaluationResult, ITelemetryPayload } from '../../shared/types';
 import { CalculateDelayUseCase } from '../../domain/use-cases/calculate-delay.usecase';
+import { offlineSyncManager } from '../services/offline-sync.manager';
+
+function isNetworkFailure(error: unknown): boolean {
+  return axios.isAxiosError(error) && !error.response;
+}
 
 export class RouteRepositoryImpl implements IRouteRepository {
   constructor(
@@ -14,13 +26,10 @@ export class RouteRepositoryImpl implements IRouteRepository {
 
   async getRoutes(): Promise<RouteModel[]> {
     try {
-      // Intentar obtener desde la red (NestJS API)
       const remoteRoutes = await this.apiDs.fetchRoutes();
-      // Persistir en SQLite para disponibilidad offline
       await this.sqliteDs.saveRoutes(remoteRoutes);
       return remoteRoutes;
     } catch {
-      // Si la red falla (pasos de cordillera sin 4G), leer de SQLite local
       return this.sqliteDs.getRoutes();
     }
   }
@@ -59,10 +68,8 @@ export class RouteRepositoryImpl implements IRouteRepository {
 
   async evaluateRouteDelay(routeId: string): Promise<IDelayEvaluationResult> {
     try {
-      // Intentar cálculo en backend si hay red
       return await this.apiDs.evaluateDelay(routeId);
     } catch {
-      // Fallback offline: calcular localmente con lógica de dominio pura y SQLite
       const route = await this.getRouteById(routeId);
       if (!route) {
         throw new Error('Ruta no encontrada localmente');
@@ -78,10 +85,85 @@ export class RouteRepositoryImpl implements IRouteRepository {
     return route;
   }
 
-  async updateRouteStatus(routeId: string, estado: string): Promise<RouteModel> {
-    const updated = await this.apiDs.updateRouteStatus(routeId, estado);
-    await this.sqliteDs.saveRoutes([updated]);
-    return updated;
+  async updateRouteStatus(routeId: string, estado: string, motivo?: string): Promise<RouteModel> {
+    try {
+      const updated = await this.apiDs.updateRouteStatus(routeId, estado, motivo);
+      await this.sqliteDs.saveRoutes([updated]);
+      return updated;
+    } catch (error) {
+      if (isNetworkFailure(error)) {
+        await offlineSyncManager.enqueue('UPDATE_STATUS', { routeId, estado, motivo });
+        const local = await this.getRouteById(routeId);
+        if (local) {
+          const updatedLocal = { ...local, estado: estado as any };
+          await this.sqliteDs.saveRoutes([updatedLocal]);
+          return updatedLocal;
+        }
+      }
+      throw error;
+    }
+  }
+
+  async suspendRoute(routeId: string, dto: SuspendRoutePayload): Promise<RouteModel | null> {
+    try {
+      const updated = await this.apiDs.suspendRoute(routeId, dto);
+      await this.sqliteDs.saveRoutes([updated]);
+      return updated;
+    } catch (error) {
+      if (isNetworkFailure(error)) {
+        await offlineSyncManager.enqueue('SUSPEND_ROUTE', { routeId, dto });
+        const local = await this.getRouteById(routeId);
+        if (local) {
+          const updatedLocal = { ...local, estado: 'en_suspension' as any };
+          await this.sqliteDs.saveRoutes([updatedLocal]);
+          return updatedLocal;
+        }
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  async submitPreInspection(
+    routeId: string,
+    dto: PreInspectionPayload,
+  ): Promise<{ queuedOffline: boolean }> {
+    try {
+      await this.apiDs.submitPreInspection(routeId, dto);
+      return { queuedOffline: false };
+    } catch (error) {
+      if (isNetworkFailure(error)) {
+        await offlineSyncManager.enqueue('SUBMIT_PRE_INSPECTION', { routeId, dto });
+        return { queuedOffline: true };
+      }
+      throw error;
+    }
+  }
+
+  async submitPod(routeId: string, dto: PodPayload): Promise<{ queuedOffline: boolean }> {
+    try {
+      await this.apiDs.submitPod(routeId, dto);
+      return { queuedOffline: false };
+    } catch (error) {
+      if (isNetworkFailure(error)) {
+        await offlineSyncManager.enqueue('SUBMIT_POD', { routeId, dto });
+        return { queuedOffline: true };
+      }
+      throw error;
+    }
+  }
+
+  async reportRoadIncident(dto: ReportIncidentPayload): Promise<{ queuedOffline: boolean }> {
+    try {
+      await this.apiDs.reportRoadIncident(dto);
+      return { queuedOffline: false };
+    } catch (error) {
+      if (isNetworkFailure(error)) {
+        await offlineSyncManager.enqueue('REPORT_INCIDENT', { dto });
+        return { queuedOffline: true };
+      }
+      throw error;
+    }
   }
 
   async getDrivers(): Promise<Array<{ id: string; nombre: string; documento: string; rol: string }>> {

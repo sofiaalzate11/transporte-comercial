@@ -16,6 +16,16 @@ import { useAuth } from '../../src/presentation/context/AuthContext';
 import { useRoutesStore } from '../../src/presentation/stores/routes.store';
 import { RouteCard } from '../../src/presentation/components/RouteCard';
 import { RouteModel } from '../../src/domain/entities/route.model';
+import { SuspensionModal } from '../../src/presentation/components/SuspensionModal';
+import { SignaturePadModal, SignaturePodResult } from '../../src/presentation/components/SignaturePadModal';
+import { PreInspectionModal } from '../../src/presentation/components/PreInspectionModal';
+import { ReportIncidentModal } from '../../src/presentation/components/ReportIncidentModal';
+import { EmergencyButton } from '../../src/presentation/components/EmergencyButton';
+import { ToastBanner, ToastMessage, ToastType } from '../../src/presentation/components/ToastBanner';
+import { PreInspectionPayload } from '../../src/data/datasources/api.datasource';
+import { obtenerMensajeErrorAmigable } from '../../src/shared/utils/error-helper';
+import { offlineSyncManager } from '../../src/data/services/offline-sync.manager';
+import { getCurrentGpsCoordinates } from '../../src/data/services/telemetry-sync.service';
 import { useRouter } from 'expo-router';
 
 const LOGISTIC_NODES: Record<string, { lat: number; lon: number }> = {
@@ -160,6 +170,7 @@ export default function RutasScreen() {
     rutas,
     conductores,
     cargando,
+    pendientesOffline,
     cargarDatos,
     cargarConductores,
     seleccionarRuta,
@@ -167,6 +178,11 @@ export default function RutasScreen() {
     evaluacionRetraso,
     crearRuta,
     actualizarEstadoRuta,
+    suspenderRuta,
+    registrarPreInspeccion,
+    registrarPodEntrega,
+    reportarIncidenteVial,
+    sincronizarOffline,
   } = useRoutesStore();
   const router = useRouter();
 
@@ -174,6 +190,15 @@ export default function RutasScreen() {
   const [modalVisible, setModalVisible] = useState(false);
   const [creando, setCreando] = useState(false);
   const [conductorSeleccionadoId, setConductorSeleccionadoId] = useState<string>('');
+  const [rutaPreInspeccion, setRutaPreInspeccion] = useState<RouteModel | null>(null);
+  const [rutaSuspension, setRutaSuspension] = useState<RouteModel | null>(null);
+  const [rutaPod, setRutaPod] = useState<RouteModel | null>(null);
+  const [reportIncidentVisible, setReportIncidentVisible] = useState(false);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+
+  const showToast = (type: ToastType, message: string, title?: string) => {
+    setToast({ id: Date.now(), type, message, title });
+  };
 
   // Pestaña del modal: 'preset' o 'personalizado'
   const [tipoDespacho, setTipoDespacho] = useState<'preset' | 'personalizado'>('preset');
@@ -185,6 +210,10 @@ export default function RutasScreen() {
   useEffect(() => {
     cargarDatos();
     cargarConductores();
+    offlineSyncManager.startAutoSync(30000);
+    return () => {
+      offlineSyncManager.stopAutoSync();
+    };
   }, []);
 
   useEffect(() => {
@@ -243,14 +272,20 @@ export default function RutasScreen() {
   const handleDispatchPreset = async (preset: typeof PRESET_FIXED_ROUTES[0]) => {
     setCreando(true);
     const etaPactado = new Date(Date.now() + preset.tiempoEstimadoBaseMin * 60000).toISOString();
-    await crearRuta({
+    const res = await crearRuta({
       ...preset,
       conductorId: conductorSeleccionadoId || undefined,
       etaPactado,
       estado: 'pendiente',
     });
     setCreando(false);
+    if (!res.ok) {
+      setModalVisible(false);
+      showToast('error', res.error || 'No se pudo despachar la ruta.', 'Despacho rechazado');
+      return;
+    }
     setModalVisible(false);
+    showToast('success', `Ruta ${preset.codigoManifiesto} despachada al conductor.`, 'Despacho creado');
   };
 
   // Despacho de Ruta Personalizada con Cálculo Automático OSRM
@@ -274,7 +309,7 @@ export default function RutasScreen() {
       const etaPactado = new Date(Date.now() + metrics.tiempoBaseMin * 60000).toISOString();
       const codigo = manifiestoInput.trim() || `MAN-${Date.now().toString().slice(-6)}`;
 
-      await crearRuta({
+      const res = await crearRuta({
         codigoManifiesto: codigo,
         origenNombre: origenCoords.nombre,
         origenLat: origenCoords.lat,
@@ -289,23 +324,93 @@ export default function RutasScreen() {
         estado: 'pendiente',
       });
 
+      if (!res.ok) {
+        setErrorDespacho(res.error || 'No se pudo despachar la ruta.');
+        showToast('error', res.error || 'No se pudo despachar la ruta.', 'Despacho rechazado');
+        return;
+      }
+
       setOrigenInput('');
       setDestinoInput('');
       setManifiestoInput('');
       setModalVisible(false);
-    } catch (e: any) {
-      setErrorDespacho(e?.message || 'Error al calcular y despachar la ruta.');
+      showToast('success', `Orden ${codigo} creada y asignada al conductor.`, 'Despacho creado');
+    } catch (e) {
+      const msg = obtenerMensajeErrorAmigable(e, 'No se pudo calcular y despachar la ruta.');
+      setErrorDespacho(msg);
+      showToast('error', msg, 'Error en despacho');
     } finally {
       setCreando(false);
     }
   };
 
   const handleUpdateStatus = async (routeId: string, nuevoEstado: string) => {
-    await actualizarEstadoRuta(routeId, nuevoEstado);
+    const res = await actualizarEstadoRuta(routeId, nuevoEstado);
+    if (!res.ok) {
+      showToast('error', res.error || 'No se pudo actualizar el estado del viaje.', 'No se puede iniciar');
+      return;
+    }
+    if (nuevoEstado === 'en_ruta') {
+      showToast('success', 'Viaje iniciado. Telemetría activa en carretera.', 'Viaje en curso');
+    } else if (nuevoEstado === 'completada') {
+      showToast('success', 'Entrega finalizada correctamente.', 'Viaje completado');
+    }
+  };
+
+  const handleConfirmPreInspection = async (payload: PreInspectionPayload) => {
+    if (!rutaPreInspeccion) return;
+    const res = await registrarPreInspeccion(rutaPreInspeccion.id, payload);
+    if (!res.ok) {
+      showToast('error', res.error || 'Inspección pre-operacional rechazada.', 'Revisión fallida');
+      throw new Error(res.error || 'No se pudo validar la inspección pre-operacional.');
+    }
+    const startRes = await actualizarEstadoRuta(
+      rutaPreInspeccion.id,
+      'en_ruta',
+      'Inspección pre-operacional aprobada',
+    );
+    if (!startRes.ok) {
+      showToast('error', startRes.error || 'No se pudo iniciar el viaje.', 'No se puede iniciar');
+      throw new Error(startRes.error || 'No se pudo iniciar el viaje.');
+    }
+    showToast('success', 'Inspección aprobada y viaje iniciado en ruta.', 'Viaje en curso');
+  };
+
+  const handleConfirmSuspension = async (motivo: string, observaciones?: string) => {
+    if (!rutaSuspension) return;
+    const coords = await getCurrentGpsCoordinates(rutaSuspension.origenLat, rutaSuspension.origenLon);
+    const res = await suspenderRuta(rutaSuspension.id, {
+      motivo,
+      observaciones,
+      latitud: coords.latitude,
+      longitud: coords.longitude,
+    });
+    if (!res.ok) {
+      showToast('error', res.error || 'No se pudo suspender la ruta.', 'Suspensión rechazada');
+      throw new Error(res.error || 'No se pudo suspender la ruta.');
+    }
+    showToast('warning', 'Viaje puesto en suspensión con motivo registrado.', 'Viaje suspendido');
+  };
+
+  const handleConfirmPod = async (data: SignaturePodResult) => {
+    if (!rutaPod) return;
+    const coords = await getCurrentGpsCoordinates(rutaPod.destinoLat, rutaPod.destinoLon);
+    const res = await registrarPodEntrega(rutaPod.id, {
+      ...data,
+      fechaHoraEntrega: new Date().toISOString(),
+      latitudEntrega: coords.latitude,
+      longitudEntrega: coords.longitude,
+    });
+    if (!res.ok) {
+      showToast('error', res.error || 'No se pudo registrar la Prueba de Entrega Digital.', 'Error en POD');
+      throw new Error(res.error || 'No se pudo registrar la Prueba de Entrega Digital.');
+    }
+    showToast('success', 'Prueba de Entrega Digital certificada y viaje finalizado.', 'Entrega completada');
   };
 
   return (
     <View style={styles.container}>
+      <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
       {/* Tarjeta de Perfil, Rol y Estado del Usuario */}
       <View style={styles.userBar}>
         <View style={styles.userInfo}>
@@ -407,6 +512,40 @@ export default function RutasScreen() {
         </View>
       )}
 
+      {/* Barra de Herramientas en Cabina (Conductor) y Sincronización Offline */}
+      {esConductor && (
+        <View style={styles.cabinToolsBar}>
+          <TouchableOpacity
+            style={styles.reportRoadBtn}
+            onPress={() => setReportIncidentVisible(true)}
+            activeOpacity={0.8}
+          >
+            <Ionicons name="alert-circle-outline" size={16} color="#92400e" style={{ marginRight: 6 }} />
+            <Text style={styles.reportRoadBtnText}>Reportar Novedad Vial</Text>
+          </TouchableOpacity>
+
+          <EmergencyButton
+            defaultLat={viajeActivoConductor?.origenLat || rutaSeleccionada?.origenLat}
+            defaultLon={viajeActivoConductor?.origenLon || rutaSeleccionada?.origenLon}
+            driverName={usuario?.nombre}
+            onTriggerSos={reportarIncidenteVial}
+          />
+        </View>
+      )}
+
+      {pendientesOffline > 0 && (
+        <TouchableOpacity
+          style={styles.offlineBanner}
+          onPress={() => sincronizarOffline()}
+          activeOpacity={0.8}
+        >
+          <Ionicons name="cloud-upload-outline" size={16} color="#1e3a8a" style={{ marginRight: 6 }} />
+          <Text style={styles.offlineBannerText}>
+            {pendientesOffline} evento(s) pendiente(s) por sincronizar. Pulse para enviar ahora.
+          </Text>
+        </TouchableOpacity>
+      )}
+
       {/* Panel Exclusivo para el Rol Operador */}
       {esOperador && (
         <View style={styles.operatorCard}>
@@ -494,6 +633,9 @@ export default function RutasScreen() {
             isSelected={rutaSeleccionada?.id === item.id}
             onPress={handleSelectRoute}
             onUpdateStatus={handleUpdateStatus}
+            onRequestPreInspection={esConductor ? (r) => setRutaPreInspeccion(r) : undefined}
+            onRequestSuspend={(r) => setRutaSuspension(r)}
+            onRequestPod={(r) => setRutaPod(r)}
             currentUserId={usuario?.id}
             userRole={rolActual}
             tieneViajeActivo={tieneViajeActivo}
@@ -724,6 +866,47 @@ export default function RutasScreen() {
           </View>
         </View>
       </Modal>
+
+      {/* Modales de Cabina del Conductor: Pre-Inspección, Suspensión Justificada, Firma POD y Novedad Vial */}
+      <PreInspectionModal
+        visible={Boolean(rutaPreInspeccion)}
+        routeLabel={
+          rutaPreInspeccion
+            ? `${rutaPreInspeccion.origenNombre} → ${rutaPreInspeccion.destinoNombre}`
+            : undefined
+        }
+        driverName={usuario?.nombre}
+        onClose={() => setRutaPreInspeccion(null)}
+        onConfirm={handleConfirmPreInspection}
+      />
+
+      <SuspensionModal
+        visible={Boolean(rutaSuspension)}
+        routeLabel={
+          rutaSuspension
+            ? `${rutaSuspension.origenNombre} → ${rutaSuspension.destinoNombre}`
+            : undefined
+        }
+        onClose={() => setRutaSuspension(null)}
+        onConfirm={handleConfirmSuspension}
+      />
+
+      <SignaturePadModal
+        visible={Boolean(rutaPod)}
+        routeLabel={
+          rutaPod ? `${rutaPod.origenNombre} → ${rutaPod.destinoNombre}` : undefined
+        }
+        onClose={() => setRutaPod(null)}
+        onConfirm={handleConfirmPod}
+      />
+
+      <ReportIncidentModal
+        visible={reportIncidentVisible}
+        defaultLat={viajeActivoConductor?.origenLat || rutaSeleccionada?.origenLat}
+        defaultLon={viajeActivoConductor?.origenLon || rutaSeleccionada?.origenLon}
+        onClose={() => setReportIncidentVisible(false)}
+        onSubmit={reportarIncidenteVial}
+      />
     </View>
   );
 }
@@ -1232,5 +1415,48 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 12,
+  },
+  cabinToolsBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginHorizontal: 16,
+    marginTop: 10,
+  },
+  reportRoadBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#fef3c7',
+    borderWidth: 1,
+    borderColor: '#fcd34d',
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+  },
+  reportRoadBtnText: {
+    color: '#92400e',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  offlineBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#e0e7ff',
+    borderWidth: 1,
+    borderColor: '#a5b4fc',
+    marginHorizontal: 16,
+    marginTop: 8,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+  },
+  offlineBannerText: {
+    color: '#1e3a8a',
+    fontSize: 11,
+    fontWeight: '700',
+    flex: 1,
   },
 });

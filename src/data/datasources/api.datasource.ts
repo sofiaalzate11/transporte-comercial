@@ -5,6 +5,51 @@ import { IDelayEvaluationResult, ITelemetryPayload } from '../../shared/types';
 import { API_BASE_URL } from '../config/api.config';
 import { getSecureItem } from '../services/secure-storage.adapter';
 
+export interface SuspendRoutePayload {
+  motivo: string;
+  observaciones?: string;
+  latitud?: number;
+  longitud?: number;
+}
+
+export interface PreInspectionPayload {
+  frenos: boolean;
+  nivelAceite: boolean;
+  presionLlantas: boolean;
+  luces: boolean;
+  kitCarreteras: boolean;
+  soatVigente: boolean;
+  soatVencimiento?: string;
+  revisionTecnicoMecanicaVigente: boolean;
+  revisionTecnicoMecanicaVencimiento?: string;
+  firmaConformidadConductor: string;
+  fechaInspeccion?: string;
+  observaciones?: string;
+}
+
+export interface PodPayload {
+  firmaBase64: string;
+  nombreReceptor: string;
+  cedulaReceptor: string;
+  observaciones?: string;
+  fotosEvidencia: string[];
+  fechaHoraEntrega: string;
+  latitudEntrega: number;
+  longitudEntrega: number;
+}
+
+export interface ReportIncidentPayload {
+  tipoEvento: string;
+  gravedad: string;
+  descripcion: string;
+  viaCodigo?: string;
+  latitud: number;
+  longitud: number;
+  radioAfectacionKm: number;
+  retrasoEstimadoMin: number;
+  fuente?: string;
+}
+
 export class ApiDataSource {
   private client: AxiosInstance;
 
@@ -53,8 +98,28 @@ export class ApiDataSource {
     return response.data;
   }
 
-  async updateRouteStatus(routeId: string, estado: string): Promise<RouteModel> {
-    const response = await this.client.patch<RouteModel>(`/routes/${routeId}/status`, { estado });
+  async updateRouteStatus(routeId: string, estado: string, motivo?: string): Promise<RouteModel> {
+    const response = await this.client.patch<RouteModel>(`/routes/${routeId}/status`, { estado, motivo });
+    return response.data;
+  }
+
+  async suspendRoute(routeId: string, dto: SuspendRoutePayload): Promise<RouteModel> {
+    const response = await this.client.patch<RouteModel>(`/routes/${routeId}/suspend`, dto);
+    return response.data;
+  }
+
+  async submitPreInspection(routeId: string, dto: PreInspectionPayload): Promise<any> {
+    const response = await this.client.post(`/routes/${routeId}/pre-inspection`, dto);
+    return response.data;
+  }
+
+  async submitPod(routeId: string, dto: PodPayload): Promise<any> {
+    const response = await this.client.post(`/routes/${routeId}/pod`, dto);
+    return response.data;
+  }
+
+  async reportRoadIncident(dto: ReportIncidentPayload): Promise<IncidentModel> {
+    const response = await this.client.post<IncidentModel>('/road-incidents/report', dto);
     return response.data;
   }
 }
