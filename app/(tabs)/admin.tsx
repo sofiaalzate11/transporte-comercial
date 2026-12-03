@@ -39,6 +39,7 @@ export default function AdminOperatorScreen() {
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
+  const [syncingOfficial, setSyncingOfficial] = useState<boolean>(false);
   const [newIncidentVisible, setNewIncidentVisible] = useState<boolean>(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
@@ -74,6 +75,26 @@ export default function AdminOperatorScreen() {
   const handleRefresh = async () => {
     setRefreshing(true);
     await loadSummary();
+  };
+
+  const handleSyncOfficialApis = async () => {
+    setSyncingOfficial(true);
+    try {
+      const res = await apiDs.syncOfficialColombiaApis();
+      const peajes = res.fuentes.peajesInvias.insertados + res.fuentes.peajesInvias.actualizados;
+      const vias = res.fuentes.estadoViasDitra.insertados + res.fuentes.estadoViasDitra.actualizados;
+      const ideam = res.fuentes.climaIdeam.insertados + res.fuentes.climaIdeam.actualizados;
+      showToast(
+        'success',
+        `INVIAS: ${peajes} peajes | DITRA: ${vias} vías | IDEAM: ${ideam} alertas.`,
+        'APIs Colombia sincronizadas',
+      );
+      await Promise.all([loadSummary(), cargarDatos()]);
+    } catch (e) {
+      showToast('error', obtenerMensajeErrorAmigable(e, 'No se pudo sincronizar con Datos Abiertos Colombia.'));
+    } finally {
+      setSyncingOfficial(false);
+    }
   };
 
   const handleResolveIncident = async (incidentId: string) => {
@@ -137,6 +158,17 @@ export default function AdminOperatorScreen() {
           </View>
 
           <View style={styles.headerActions}>
+            <TouchableOpacity
+              style={styles.syncOfficialBtn}
+              onPress={handleSyncOfficialApis}
+              disabled={syncingOfficial}
+            >
+              <Ionicons name="cloud-download-outline" size={15} color="#ffffff" style={{ marginRight: 5 }} />
+              <Text style={styles.syncOfficialText}>
+                {syncingOfficial ? 'Sincronizando...' : 'APIs Colombia'}
+              </Text>
+            </TouchableOpacity>
+
             <TouchableOpacity
               style={styles.newIncidentBtn}
               onPress={() => setNewIncidentVisible(true)}
@@ -386,7 +418,21 @@ const styles = StyleSheet.create({
   },
   headerActions: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 8,
+  },
+  syncOfficialBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#0369a1',
+    paddingVertical: 7,
+    paddingHorizontal: 12,
+    borderRadius: 6,
+  },
+  syncOfficialText: {
+    color: '#ffffff',
+    fontSize: 12,
+    fontWeight: '700',
   },
   newIncidentBtn: {
     flexDirection: 'row',

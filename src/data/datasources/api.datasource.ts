@@ -233,4 +233,16 @@ export class ApiDataSource {
     );
     return response.data;
   }
+
+  async syncOfficialColombiaApis(): Promise<{
+    ultimaSincronizacion: string;
+    fuentes: {
+      peajesInvias: { ok: boolean; recibidos: number; insertados: number; actualizados: number };
+      estadoViasDitra: { ok: boolean; recibidos: number; insertados: number; actualizados: number };
+      climaIdeam: { ok: boolean; recibidos: number; insertados: number; actualizados: number };
+    };
+  }> {
+    const response = await this.client.post('/official-apis/sync');
+    return response.data;
+  }
 }

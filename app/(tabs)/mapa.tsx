@@ -62,6 +62,8 @@ export default function MapaScreen() {
   const [legendVisible, setLegendVisible] = useState<boolean>(false);
   const [gpsStatus, setGpsStatus] = useState<'buscando' | 'activo' | 'denegado'>('buscando');
   const simModeRef = useRef<boolean>(false);
+  const wasSimModeRef = useRef<boolean>(false);
+  const realGpsPosRef = useRef<LiveLocationState | null>(null);
 
   const sendMapMessage = (payload: Record<string, any>) => {
     if (Platform.OS === 'web') {
@@ -90,11 +92,69 @@ export default function MapaScreen() {
     });
   };
 
-  const pushFleetToMap = (points: LiveTelemetryPoint[]) => {
+  const pushFleetToMap = (points: LiveTelemetryPoint[], focusRouteId?: string | null) => {
     sendMapMessage({
       type: 'FLEET_TELEMETRY_UPDATE',
       points,
+      focusRouteId: focusRouteId || null,
     });
+  };
+
+  const restoreRealGpsSignal = async () => {
+    if (realGpsPosRef.current) {
+      const realPos = realGpsPosRef.current;
+      lastGeocodedCoords.current = null;
+      setLivePos(realPos);
+      pushDriverLocationToMap(realPos, true);
+    }
+
+    if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        (position) => {
+          if (simModeRef.current) return;
+          const freshPos: LiveLocationState = {
+            latitude: position.coords.latitude,
+            longitude: position.coords.longitude,
+            speedKmh: position.coords.speed
+              ? Math.max(0, Math.round(position.coords.speed * 3.6))
+              : 0,
+            accuracyMeters: Math.round(position.coords.accuracy || 20),
+          };
+          realGpsPosRef.current = freshPos;
+          lastGeocodedCoords.current = null;
+          setGpsStatus('activo');
+          setLivePos(freshPos);
+          pushDriverLocationToMap(freshPos, true);
+        },
+        () => {},
+        { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 },
+      );
+      return;
+    }
+
+    try {
+      const { status } = await Location.getForegroundPermissionsAsync();
+      if (status !== 'granted') return;
+      const current = await Location.getCurrentPositionAsync({
+        accuracy: Location.Accuracy.High,
+      });
+      if (simModeRef.current) return;
+      const freshPos: LiveLocationState = {
+        latitude: current.coords.latitude,
+        longitude: current.coords.longitude,
+        speedKmh: current.coords.speed
+          ? Math.max(0, Math.round(current.coords.speed * 3.6))
+          : 0,
+        accuracyMeters: Math.round(current.coords.accuracy || 15),
+      };
+      realGpsPosRef.current = freshPos;
+      lastGeocodedCoords.current = null;
+      setGpsStatus('activo');
+      setLivePos(freshPos);
+      pushDriverLocationToMap(freshPos, true);
+    } catch {
+      // Mantiene realGpsPosRef si el sensor está temporalmente ocupado
+    }
   };
 
   // Transmitir telemetría del conductor al backend para que el operador lo vea en vivo
@@ -135,19 +195,34 @@ export default function MapaScreen() {
   };
 
   useEffect(() => {
+    const wasSim = wasSimModeRef.current;
+    wasSimModeRef.current = simMode;
     simModeRef.current = simMode;
     sendMapMessage({ type: 'SET_SIM_MODE', enabled: simMode, clearDriverMarker: esOperador });
-    if (!simMode) {
+
+    if (!simMode && wasSim) {
       setSimPlaying(false);
       sendMapMessage({ type: 'SET_ROUTE_PLAYBACK', playing: false });
+
       if (esOperador) {
         setLivePos(null);
-        pushFleetToMap(fleetPoints);
+        setDriverAddress(null);
+        apiDs
+          .fetchLiveTelemetry()
+          .then((points) => {
+            setFleetPoints(points);
+            pushFleetToMap(points, rutaActivaMapa?.id || points[0]?.routeId || null);
+          })
+          .catch(() => {
+            pushFleetToMap(fleetPoints, rutaActivaMapa?.id || fleetPoints[0]?.routeId || null);
+          });
+      } else if (esConductor) {
+        restoreRealGpsSignal();
       }
     }
-  }, [simMode, esOperador]);
+  }, [simMode, esOperador, esConductor, rutaActivaMapa]);
 
-  // Escuchar eventos simulados desde iframe web
+  // Escuchar eventos simulados desde iframe web (solo vista local, sin sobrescribir GPS real)
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return;
     const handleMessage = (event: MessageEvent) => {
@@ -161,7 +236,6 @@ export default function MapaScreen() {
         };
         setGpsStatus('activo');
         setLivePos(nextPos);
-        transmitTelemetryPoint(nextPos, true);
       }
       if (data && data.type === 'ROUTE_PLAYBACK_ENDED') {
         setSimPlaying(false);
@@ -206,7 +280,7 @@ export default function MapaScreen() {
       if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.geolocation) {
         webWatchId = navigator.geolocation.watchPosition(
           (position) => {
-            if (!active || simModeRef.current) return;
+            if (!active) return;
             const nextPos: LiveLocationState = {
               latitude: position.coords.latitude,
               longitude: position.coords.longitude,
@@ -215,6 +289,8 @@ export default function MapaScreen() {
                 : 0,
               accuracyMeters: Math.round(position.coords.accuracy || 20),
             };
+            realGpsPosRef.current = nextPos;
+            if (simModeRef.current) return;
             setGpsStatus('activo');
             setLivePos(nextPos);
           },
@@ -240,7 +316,7 @@ export default function MapaScreen() {
             distanceInterval: 10,
           },
           (location) => {
-            if (!active || simModeRef.current) return;
+            if (!active) return;
             const nextPos: LiveLocationState = {
               latitude: location.coords.latitude,
               longitude: location.coords.longitude,
@@ -249,6 +325,8 @@ export default function MapaScreen() {
                 : 0,
               accuracyMeters: Math.round(location.coords.accuracy || 15),
             };
+            realGpsPosRef.current = nextPos;
+            if (simModeRef.current) return;
             setGpsStatus('activo');
             setLivePos(nextPos);
           },
@@ -630,8 +708,9 @@ export default function MapaScreen() {
             }
           };
 
-          window.updateFleetDrivers = function(points) {
+          window.updateFleetDrivers = function(points, focusRouteId) {
             const seenIds = {};
+            let focusCoords = null;
             (points || []).forEach(function(p) {
               // No duplicar marcador si el simulador o driverMarker ya representa esta ruta activa
               if (route && p.routeId === route.id && (window.__simMode || driverMarker)) {
@@ -643,6 +722,9 @@ export default function MapaScreen() {
               }
               seenIds[p.routeId] = true;
               const coords = [p.latitude, p.longitude];
+              if (focusRouteId && p.routeId === focusRouteId) {
+                focusCoords = coords;
+              }
               const popup = '<div class="custom-popup"><strong>' + p.driverName + '</strong><br/>' +
                 p.origenNombre + ' → ' + p.destinoNombre + '<br/>Velocidad: ' + p.speedKmh + ' km/h</div>';
               if (!fleetMarkers[p.routeId]) {
@@ -661,6 +743,9 @@ export default function MapaScreen() {
                 delete fleetMarkers[id];
               }
             });
+            if (focusCoords) {
+              map.panTo(focusCoords, { animate: true });
+            }
           };
 
           window.__simMode = false;
@@ -717,7 +802,7 @@ export default function MapaScreen() {
             if (data.type === 'DRIVER_LOCATION_UPDATE') {
               window.updateDriverLocation(data.lat, data.lon, data.speedKmh, data.accuracy, data.follow);
             } else if (data.type === 'FLEET_TELEMETRY_UPDATE') {
-              window.updateFleetDrivers(data.points);
+              window.updateFleetDrivers(data.points, data.focusRouteId);
             } else if (data.type === 'SET_SIM_MODE') {
               window.__simMode = Boolean(data.enabled);
               document.getElementById('map').style.cursor = window.__simMode ? 'crosshair' : '';
@@ -868,7 +953,7 @@ export default function MapaScreen() {
 
         {simMode ? (
           <Text style={styles.simHintLine}>
-            Toca cualquier punto del mapa para mover al conductor y transmitir telemetría.
+            Modo prueba local: toca el mapa para simular; al apagar regresa a la señal GPS real.
           </Text>
         ) : null}
       </View>
@@ -906,7 +991,6 @@ export default function MapaScreen() {
                   };
                   setGpsStatus('activo');
                   setLivePos(nextPos);
-                  transmitTelemetryPoint(nextPos, true);
                 } else if (data?.type === 'ROUTE_PLAYBACK_ENDED') {
                   setSimPlaying(false);
                 }
