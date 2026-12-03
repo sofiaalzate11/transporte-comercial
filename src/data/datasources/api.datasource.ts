@@ -70,6 +70,56 @@ export interface ReportIncidentPayload {
   fuente?: string;
 }
 
+export interface LiveTelemetryPoint {
+  routeId: string;
+  codigoManifiesto: string | null;
+  driverId: string;
+  driverName: string;
+  origenNombre: string;
+  destinoNombre: string;
+  routeStatus: string;
+  latitude: number;
+  longitude: number;
+  speedKmh: number;
+  capturedAt: string;
+}
+
+export interface OperatorAnalyticsSummary {
+  resumenGlobal: {
+    totalRutas: number;
+    activas: number;
+    pendientes: number;
+    completadasExitosas: number;
+    canceladas: number;
+    tasaExitoGlobal: number;
+    incidentesActivos: number;
+    incidentesResueltos: number;
+    retrasoPromedioIncidentesMin: number;
+  };
+  rendimientoPorUsuario: Array<{
+    usuarioId: string;
+    nombre: string;
+    correo: string;
+    totalAsignadas: number;
+    completadasExitosas: number;
+    enCurso: number;
+    pendientes: number;
+    canceladas: number;
+    kmExitosos: number;
+    tasaExitoPorcentaje: number;
+  }>;
+  analisisIncidentes: {
+    totalActivos: number;
+    totalResueltos: number;
+    retrasoAcumuladoActivoMin: number;
+    retrasoPromedioIncidentesMin: number;
+    porGravedad: Record<string, number>;
+    porTipo: Record<string, number>;
+    incidentesActivosLista: IncidentModel[];
+  };
+  generadoEn: string;
+}
+
 export class ApiDataSource {
   private client: AxiosInstance;
 
@@ -150,6 +200,37 @@ export class ApiDataSource {
 
   async reportRoadIncident(dto: ReportIncidentPayload): Promise<IncidentModel> {
     const response = await this.client.post<IncidentModel>('/road-incidents/report', dto);
+    return response.data;
+  }
+
+  async createOfficialIncident(dto: ReportIncidentPayload): Promise<IncidentModel> {
+    const response = await this.client.post<IncidentModel>('/road-incidents', dto);
+    return response.data;
+  }
+
+  async updateIncidentState(incidentId: string, estado: 'activo' | 'resuelto'): Promise<IncidentModel> {
+    const response = await this.client.patch<IncidentModel>(`/road-incidents/${incidentId}`, { estado });
+    return response.data;
+  }
+
+  async fetchLiveTelemetry(): Promise<LiveTelemetryPoint[]> {
+    const response = await this.client.get<LiveTelemetryPoint[]>('/telemetry/live');
+    return response.data;
+  }
+
+  async fetchOperatorAnalytics(): Promise<OperatorAnalyticsSummary> {
+    const response = await this.client.get<OperatorAnalyticsSummary>('/analytics/operator-summary');
+    return response.data;
+  }
+
+  async changePassword(
+    contrasenaActual: string,
+    nuevaContrasena: string,
+  ): Promise<{ ok: boolean; message?: string }> {
+    const response = await this.client.patch<{ ok: boolean; message?: string }>(
+      '/auth/change-password',
+      { contrasenaActual, nuevaContrasena },
+    );
     return response.data;
   }
 }

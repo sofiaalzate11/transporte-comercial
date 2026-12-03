@@ -11,6 +11,9 @@ export default function TabsLayout() {
     return <Redirect href="/(auth)/login" />;
   }
 
+  const esOperador =
+    usuario.rol === 'operador' || Boolean(usuario.correo?.includes('operador'));
+
   return (
     <Tabs
       screenOptions={{
@@ -28,7 +31,11 @@ export default function TabsLayout() {
           title: 'Mis Rutas',
           tabBarLabel: 'Rutas',
           tabBarIcon: ({ color, size }) => (
-            <Ionicons name="trail-sign-outline" size={size} color={typeof color === 'string' ? color : '#1e3a8a'} />
+            <Ionicons
+              name="trail-sign-outline"
+              size={size}
+              color={typeof color === 'string' ? color : '#1e3a8a'}
+            />
           ),
         }}
       />
@@ -38,7 +45,26 @@ export default function TabsLayout() {
           title: 'Mapa Vial',
           tabBarLabel: 'Mapa',
           tabBarIcon: ({ color, size }) => (
-            <Ionicons name="map-outline" size={size} color={typeof color === 'string' ? color : '#1e3a8a'} />
+            <Ionicons
+              name="map-outline"
+              size={size}
+              color={typeof color === 'string' ? color : '#1e3a8a'}
+            />
+          ),
+        }}
+      />
+      <Tabs.Screen
+        name="admin"
+        options={{
+          title: 'Panel Admin',
+          tabBarLabel: 'Admin',
+          href: esOperador ? undefined : null,
+          tabBarIcon: ({ color, size }) => (
+            <Ionicons
+              name="analytics-outline"
+              size={size}
+              color={typeof color === 'string' ? color : '#1e3a8a'}
+            />
           ),
         }}
       />

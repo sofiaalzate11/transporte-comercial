@@ -24,6 +24,43 @@ const sqliteDs = new SQLiteDataSource();
 const apiDs = new ApiDataSource();
 const routeRepository = new RouteRepositoryImpl(sqliteDs, apiDs);
 
+const ROUTE_PRIORITY: Record<string, number> = {
+  en_ruta: 0,
+  retrasada: 1,
+  en_suspension: 2,
+  pendiente: 3,
+  completada: 4,
+  cancelada: 5,
+};
+
+export function isRouteOpen(estado?: string): boolean {
+  return (
+    estado === 'en_ruta' ||
+    estado === 'retrasada' ||
+    estado === 'en_suspension' ||
+    estado === 'pendiente'
+  );
+}
+
+function sortRoutesByOperationalPriority(routes: RouteModel[]): RouteModel[] {
+  return [...routes].sort((a, b) => {
+    const pa = ROUTE_PRIORITY[a.estado] ?? 99;
+    const pb = ROUTE_PRIORITY[b.estado] ?? 99;
+    if (pa !== pb) return pa - pb;
+    return Date.parse(a.etaPactado) - Date.parse(b.etaPactado);
+  });
+}
+
+function pickBestOpenRoute(routes: RouteModel[], currentId?: string | null): RouteModel | null {
+  const openRoutes = routes.filter((r) => isRouteOpen(r.estado));
+  if (openRoutes.length === 0) return null;
+  if (currentId) {
+    const stillOpen = openRoutes.find((r) => r.id === currentId);
+    if (stillOpen) return stillOpen;
+  }
+  return openRoutes[0];
+}
+
 export interface ActionResult {
   ok: boolean;
   error?: string;
@@ -74,20 +111,20 @@ export const useRoutesStore = create<RoutesState>((set, get) => ({
   cargarDatos: async () => {
     set({ cargando: true });
     try {
-      const [rutas, incidentes, pendientesOffline] = await Promise.all([
+      const [rutasRaw, incidentes, pendientesOffline] = await Promise.all([
         routeRepository.getRoutes(),
         routeRepository.getActiveIncidents(),
         offlineSyncManager.getPendingCount(),
       ]);
+      const rutas = sortRoutesByOperationalPriority(rutasRaw);
       const seleccionadaActual = get().rutaSeleccionada;
-      const nuevaSeleccionada = seleccionadaActual
-        ? rutas.find((r) => r.id === seleccionadaActual.id) || rutas[0] || null
-        : rutas[0] || null;
+      const nuevaSeleccionada = pickBestOpenRoute(rutas, seleccionadaActual?.id);
 
       set({
         rutas,
         incidentes,
         rutaSeleccionada: nuevaSeleccionada,
+        evaluacionRetraso: nuevaSeleccionada ? get().evaluacionRetraso : null,
         pendientesOffline,
         cargando: false,
       });
@@ -100,6 +137,9 @@ export const useRoutesStore = create<RoutesState>((set, get) => ({
   },
 
   seleccionarRuta: (ruta: RouteModel) => {
+    if (!isRouteOpen(ruta.estado)) {
+      return;
+    }
     set({ rutaSeleccionada: ruta });
     get().evaluarRetrasoRuta(ruta.id);
   },

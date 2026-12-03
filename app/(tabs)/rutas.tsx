@@ -48,10 +48,10 @@ import {
 import { formatearHoraColombia } from '../../src/shared/utils/formatters';
 import { useRouter } from 'expo-router';
 
-type RouteFilter = 'todas' | 'activas' | 'pendientes' | 'completadas' | 'canceladas';
+type RouteFilter = 'vigentes' | 'activas' | 'pendientes' | 'completadas' | 'canceladas';
 
 const FILTER_OPTIONS: Array<{ key: RouteFilter; label: string }> = [
-  { key: 'todas', label: 'Todas' },
+  { key: 'vigentes', label: 'En Operación' },
   { key: 'activas', label: 'Activas' },
   { key: 'pendientes', label: 'Pendientes' },
   { key: 'completadas', label: 'Completadas' },
@@ -90,7 +90,7 @@ export default function RutasScreen() {
   const [modalVisible, setModalVisible] = useState(false);
   const [creando, setCreando] = useState(false);
   const [conductorSeleccionadoId, setConductorSeleccionadoId] = useState<string>('');
-  const [filtroEstado, setFiltroEstado] = useState<RouteFilter>('todas');
+  const [filtroEstado, setFiltroEstado] = useState<RouteFilter>('vigentes');
 
   const [rutaPreInspeccion, setRutaPreInspeccion] = useState<RouteModel | null>(null);
   const [rutaSuspension, setRutaSuspension] = useState<RouteModel | null>(null);
@@ -171,9 +171,15 @@ export default function RutasScreen() {
         return rutas.filter((r) => r.estado === 'completada');
       case 'canceladas':
         return rutas.filter((r) => r.estado === 'cancelada');
-      case 'todas':
+      case 'vigentes':
       default:
-        return rutas;
+        return rutas.filter(
+          (r) =>
+            r.estado === 'en_ruta' ||
+            r.estado === 'retrasada' ||
+            r.estado === 'en_suspension' ||
+            r.estado === 'pendiente',
+        );
     }
   }, [rutas, filtroEstado]);
 
