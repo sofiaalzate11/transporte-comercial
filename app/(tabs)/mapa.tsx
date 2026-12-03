@@ -136,12 +136,16 @@ export default function MapaScreen() {
 
   useEffect(() => {
     simModeRef.current = simMode;
-    sendMapMessage({ type: 'SET_SIM_MODE', enabled: simMode });
+    sendMapMessage({ type: 'SET_SIM_MODE', enabled: simMode, clearDriverMarker: esOperador });
     if (!simMode) {
       setSimPlaying(false);
       sendMapMessage({ type: 'SET_ROUTE_PLAYBACK', playing: false });
+      if (esOperador) {
+        setLivePos(null);
+        pushFleetToMap(fleetPoints);
+      }
     }
-  }, [simMode]);
+  }, [simMode, esOperador]);
 
   // Escuchar eventos simulados desde iframe web
   useEffect(() => {
@@ -312,6 +316,7 @@ export default function MapaScreen() {
     const routeJson = JSON.stringify(
       rutaActivaMapa
         ? {
+            id: rutaActivaMapa.id,
             origen: {
               lat: rutaActivaMapa.origenLat,
               lon: rutaActivaMapa.origenLon,
@@ -593,6 +598,12 @@ export default function MapaScreen() {
               : 'GPS preciso (±' + accuracy + ' m)';
             const popupHtml = '<div class="custom-popup"><strong>Conductor en Vivo</strong><br/>Velocidad: ' + speedKmh + ' km/h<br/>' + precisionNote + '</div>';
 
+            // Evitar doble marcador cuando ya existe marcador de flota para la ruta activa
+            if (route && fleetMarkers[route.id]) {
+              map.removeLayer(fleetMarkers[route.id]);
+              delete fleetMarkers[route.id];
+            }
+
             if (!driverMarker) {
               driverMarker = L.marker(coords, { icon: makeTruckIcon('CONDUCTOR EN VIVO'), zIndexOffset: 1000 })
                 .addTo(map)
@@ -622,6 +633,14 @@ export default function MapaScreen() {
           window.updateFleetDrivers = function(points) {
             const seenIds = {};
             (points || []).forEach(function(p) {
+              // No duplicar marcador si el simulador o driverMarker ya representa esta ruta activa
+              if (route && p.routeId === route.id && (window.__simMode || driverMarker)) {
+                if (fleetMarkers[p.routeId]) {
+                  map.removeLayer(fleetMarkers[p.routeId]);
+                  delete fleetMarkers[p.routeId];
+                }
+                return;
+              }
               seenIds[p.routeId] = true;
               const coords = [p.latitude, p.longitude];
               const popup = '<div class="custom-popup"><strong>' + p.driverName + '</strong><br/>' +
@@ -702,7 +721,17 @@ export default function MapaScreen() {
             } else if (data.type === 'SET_SIM_MODE') {
               window.__simMode = Boolean(data.enabled);
               document.getElementById('map').style.cursor = window.__simMode ? 'crosshair' : '';
-              if (!window.__simMode) stopPlayback();
+              if (!window.__simMode) {
+                stopPlayback();
+                if (data.clearDriverMarker && driverMarker) {
+                  map.removeLayer(driverMarker);
+                  driverMarker = null;
+                  if (driverAccuracyCircle) {
+                    map.removeLayer(driverAccuracyCircle);
+                    driverAccuracyCircle = null;
+                  }
+                }
+              }
             } else if (data.type === 'SET_ROUTE_PLAYBACK') {
               if (data.playing) startPlayback();
               else stopPlayback();

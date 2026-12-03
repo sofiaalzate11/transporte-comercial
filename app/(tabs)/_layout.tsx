@@ -59,6 +59,8 @@ export default function TabsLayout() {
           title: 'Panel Admin',
           tabBarLabel: 'Admin',
           href: esOperador ? undefined : null,
+          tabBarButton: esOperador ? undefined : () => null,
+          tabBarItemStyle: esOperador ? undefined : { display: 'none' },
           tabBarIcon: ({ color, size }) => (
             <Ionicons
               name="analytics-outline"

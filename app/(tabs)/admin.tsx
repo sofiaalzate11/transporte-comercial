@@ -10,6 +10,7 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { Redirect } from 'expo-router';
 import { useAuth } from '../../src/presentation/context/AuthContext';
 import {
   ApiDataSource,
@@ -102,15 +103,7 @@ export default function AdminOperatorScreen() {
   };
 
   if (!esOperador) {
-    return (
-      <View style={styles.centered}>
-        <Ionicons name="lock-closed-outline" size={44} color="#94a3b8" />
-        <Text style={styles.restrictedTitle}>Acceso exclusivo de Operador</Text>
-        <Text style={styles.restrictedText}>
-          El panel de administración y analítica vial está reservado para la central de operaciones.
-        </Text>
-      </View>
-    );
+    return <Redirect href="/(tabs)/rutas" />;
   }
 
   if (loading && !data) {
