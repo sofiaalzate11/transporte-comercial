@@ -3,9 +3,11 @@ import { Redirect, Tabs } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../src/presentation/context/AuthContext';
 import { LogoutButton } from '../../src/presentation/components/LogoutButton';
+import { useDriverLiveTelemetry } from '../../src/presentation/hooks/useDriverLiveTelemetry';
 
 export default function TabsLayout() {
   const { usuario } = useAuth();
+  useDriverLiveTelemetry();
 
   if (!usuario) {
     return <Redirect href="/(auth)/login" />;
