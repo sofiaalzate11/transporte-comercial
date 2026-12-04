@@ -1,8 +1,9 @@
-# Script para preparar entorno (.env, dependencias, Prisma y BD) e iniciar Backend + Mobile
+# Script para preparar entorno (.env sin BOM, dependencias, Prisma, BD y puerto 3000) e iniciar Backend + Mobile
 $ErrorActionPreference = "Stop"
 
 $frontDir = $PSScriptRoot
 $backDir = [System.IO.Path]::GetFullPath((Join-Path $frontDir "..\Transporte-Comercial-BACK"))
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 Write-Host "========================================================" -ForegroundColor Cyan
 Write-Host "  Transporte Colombia - Preparacion y Arranque Local" -ForegroundColor Cyan
@@ -13,25 +14,30 @@ if (-not (Test-Path -LiteralPath $backDir)) {
   exit 1
 }
 
-# 1. Asegurar .env en backend con DATABASE_URL y DIRECT_URL (compatible con .env antiguos DB_*)
+# 1. Asegurar .env en backend en UTF-8 sin BOM con DATABASE_URL y DIRECT_URL
 $envFile = Join-Path $backDir ".env"
 $envExample = Join-Path $backDir ".env.example"
 
 if (-not (Test-Path -LiteralPath $envFile)) {
   if (Test-Path -LiteralPath $envExample) {
-    Copy-Item -LiteralPath $envExample -Destination $envFile
-    Write-Host "[Backend] Archivo .env creado desde .env.example" -ForegroundColor Green
+    $exampleContent = [System.IO.File]::ReadAllText($envExample)
+    [System.IO.File]::WriteAllText($envFile, $exampleContent.TrimStart([char]0xFEFF), $utf8NoBom)
+    Write-Host "[Backend] Archivo .env creado desde .env.example (UTF-8 sin BOM)" -ForegroundColor Green
   } else {
-    @(
+    $defaultEnv = @(
       'PORT=3000',
       'DATABASE_URL="postgresql://postgres:postgrespassword@localhost:5432/transporte_colombia?schema=public"',
       'DIRECT_URL="postgresql://postgres:postgrespassword@localhost:5432/transporte_colombia?schema=public"',
       'JWT_SECRET=claveSecretaTransporteColombia2026'
-    ) | Set-Content -LiteralPath $envFile -Encoding UTF8
+    ) -join "`r`n"
+    [System.IO.File]::WriteAllText($envFile, $defaultEnv + "`r`n", $utf8NoBom)
     Write-Host "[Backend] Archivo .env creado con valores locales por defecto" -ForegroundColor Green
   }
 } else {
-  $envLines = Get-Content -LiteralPath $envFile
+  $rawText = [System.IO.File]::ReadAllText($envFile)
+  $hadBom = $rawText.Length -gt 0 -and $rawText[0] -eq [char]0xFEFF
+  $cleanText = $rawText.TrimStart([char]0xFEFF)
+  $envLines = $cleanText -split "\r?\n"
   $envMap = @{}
   foreach ($line in $envLines) {
     if ($line -match '^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$') {
@@ -43,7 +49,7 @@ if (-not (Test-Path -LiteralPath $envFile)) {
   $hasDbUrl = $envMap.ContainsKey("DATABASE_URL") -and -not [string]::IsNullOrWhiteSpace($envMap["DATABASE_URL"])
   $hasDirectUrl = $envMap.ContainsKey("DIRECT_URL") -and -not [string]::IsNullOrWhiteSpace($envMap["DIRECT_URL"])
 
-  if (-not $hasDbUrl -or -not $hasDirectUrl) {
+  if (-not $hasDbUrl -or -not $hasDirectUrl -or $hadBom) {
     $dbHost = if ($envMap["DB_HOST"]) { $envMap["DB_HOST"] } else { "localhost" }
     $dbPort = if ($envMap["DB_PORT"]) { $envMap["DB_PORT"] } else { "5432" }
     $dbUser = if ($envMap["DB_USER"]) { $envMap["DB_USER"] } else { "postgres" }
@@ -51,18 +57,32 @@ if (-not (Test-Path -LiteralPath $envFile)) {
     $dbName = if ($envMap["DB_NAME"]) { $envMap["DB_NAME"] } else { "transporte_colombia" }
     $builtUrl = "postgresql://${dbUser}:${dbPass}@${dbHost}:${dbPort}/${dbName}?schema=public"
 
-    $toAppend = @()
-    if (-not $hasDbUrl) { $toAppend += "DATABASE_URL=`"$builtUrl`"" }
+    $outText = $cleanText.TrimEnd()
+    if (-not $hasDbUrl) { $outText += "`r`nDATABASE_URL=`"$builtUrl`"" }
     if (-not $hasDirectUrl) {
       $directTarget = if ($hasDbUrl -and $envMap["DATABASE_URL"] -notmatch "pgbouncer=true") { $envMap["DATABASE_URL"] } else { $builtUrl }
-      $toAppend += "DIRECT_URL=`"$directTarget`""
+      $outText += "`r`nDIRECT_URL=`"$directTarget`""
     }
-    Add-Content -LiteralPath $envFile -Value $toAppend -Encoding UTF8
-    Write-Host "[Backend] Se agregaron DATABASE_URL y DIRECT_URL al archivo .env existente" -ForegroundColor Yellow
+    [System.IO.File]::WriteAllText($envFile, $outText + "`r`n", $utf8NoBom)
+    Write-Host "[Backend] Archivo .env normalizado (UTF-8 sin BOM, DATABASE_URL y DIRECT_URL)" -ForegroundColor Yellow
   }
 }
 
-# 2. Preparar comandos seguros con rutas con espacios
+# 2. Liberar puerto 3000 si existe un backend previo ejecutandose
+$existingPort = Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue
+if ($existingPort) {
+  $pids = $existingPort | Select-Object -ExpandProperty OwningProcess -Unique
+  foreach ($procId in $pids) {
+    try {
+      Stop-Process -Id $procId -Force -ErrorAction Stop
+      Write-Host "[Backend] Puerto 3000 liberado (PID $procId detenido)" -ForegroundColor Yellow
+    } catch {
+      Write-Host "[Backend] Aviso: No se pudo detener PID $procId en puerto 3000" -ForegroundColor Red
+    }
+  }
+}
+
+# 3. Preparar comandos seguros con rutas con espacios
 $escapedBack = $backDir.Replace("'", "''")
 $escapedFront = $frontDir.Replace("'", "''")
 
